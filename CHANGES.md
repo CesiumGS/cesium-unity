@@ -1,6 +1,6 @@
 # Change Log {#changes}
 
-## 1.27.0 - ?
+## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:
 
@@ -13,6 +13,9 @@
   - Tile texture coordinates now use a compact vertex format where possible.
   - Reduced per-frame overhead of activating and deactivating tile game objects.
   - The default `maximumCachedBytes` for new tilesets is 256 MB when targeting the Web.
+
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.66.0 to v0.67.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
 
 ##### Fixes :wrench:
 
