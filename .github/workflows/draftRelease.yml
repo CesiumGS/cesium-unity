@@ -109,7 +109,7 @@ jobs:
 
       - name: Generate the release notes
         run: |
-          if ! changelog=$(node scripts/changelog.js --version "$VERSION" 2> changelog-error.txt); then
+          if ! changelog=$(node scripts~/changelog.js --version "$VERSION" 2> changelog-error.txt); then
             reason=$(cat changelog-error.txt)
             if [[ "$DRY_RUN" == "true" ]]; then
               echo "::warning::Could not extract the changelog for v${VERSION}: ${reason}"
@@ -123,7 +123,7 @@ jobs:
           CHANGELOG="$changelog" python3 - > notes.md <<'PYTHON'
           import os
 
-          with open("scripts/release-notes-template.md", encoding="utf-8") as file:
+          with open("scripts~/release-notes-template.md", encoding="utf-8") as file:
               notes = file.read()
 
           notes = notes.replace("{{CHANGELOG}}", os.environ["CHANGELOG"].strip())
