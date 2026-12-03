@@ -101,14 +101,33 @@ namespace CesiumForUnity
 
         internal string GetUserAccessToken(CesiumIonServer server)
         {
-            int index = this._userAccessTokenMap.FindIndex(record => record.server == server);
-            return index >= 0 ? this._userAccessTokenMap[index].token : null;
+            UserAccessTokenRecord record = this.FindValidRecord(server);
+            return record != null ? record.token : null;
         }
 
         internal string GetUserRefreshToken(CesiumIonServer server)
         {
+            UserAccessTokenRecord record = this.FindValidRecord(server);
+            return record != null ? record.refreshToken : null;
+        }
+
+        private UserAccessTokenRecord FindValidRecord(CesiumIonServer server)
+        {
             int index = this._userAccessTokenMap.FindIndex(record => record.server == server);
-            return index >= 0 ? this._userAccessTokenMap[index].refreshToken : null;
+            if (index < 0)
+            {
+                return null;
+            }
+
+            UserAccessTokenRecord record = this._userAccessTokenMap[index];
+            // If the apiUrl we recorded this access token for is different from the server's current apiUrl, 
+            // the token is no longer valid.
+            if (server == null || string.IsNullOrEmpty(record.apiUrl) || record.apiUrl != server.apiUrl)
+            {
+                return null;
+            }
+
+            return record;
         }
 
         internal void SetUserAccessTokenAndRefreshToken(CesiumIonServer server, string token, string refreshToken)
@@ -117,6 +136,7 @@ namespace CesiumForUnity
             if (index >= 0)
             {
                 UserAccessTokenRecord record = this._userAccessTokenMap[index];
+                record.apiUrl = server != null ? server.apiUrl : null;
                 record.token = token;
                 record.refreshToken = refreshToken;
             }
@@ -124,6 +144,7 @@ namespace CesiumForUnity
             {
                 UserAccessTokenRecord record = new UserAccessTokenRecord();
                 record.server = server;
+                record.apiUrl = server != null ? server.apiUrl : null;
                 record.token = token;
                 record.refreshToken = refreshToken;
                 this._userAccessTokenMap.Add(record);
@@ -148,6 +169,7 @@ namespace CesiumForUnity
         private class UserAccessTokenRecord
         {
             public CesiumIonServer server;
+            public string apiUrl;
             public string token;
             public string refreshToken;
         }

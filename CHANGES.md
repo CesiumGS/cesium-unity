@@ -1,5 +1,11 @@
 # Change Log {#changes}
 
+## ? - ?
+
+##### Fixes :wrench:
+
+- Stored Cesium ion sign-in tokens are no longer used if the API URL of their `CesiumIonServer` changes. Users will need to sign in again.
+
 ## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:
