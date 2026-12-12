@@ -1,5 +1,11 @@
 # Change Log {#changes}
 
+## Next release
+
+##### Fixes :wrench:
+
+- Fixed Web response header parsing so the request cache honors the `Cache-Control: no-store` directive.
+
 ## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:

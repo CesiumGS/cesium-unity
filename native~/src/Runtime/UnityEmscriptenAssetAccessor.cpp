@@ -158,7 +158,12 @@ void parseAndSetAllHeaders(const std::string& s, HttpHeaders& headers) {
   std::vector<std::string_view> lines =
       StringHelpers::splitOnCharacter(s, '\n');
 
-  for (const std::string_view& line : lines) {
+  for (std::string_view line : lines) {
+    // Splitting Unity's CRLF header lines on LF leaves the trailing CR.
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+
     size_t colonPos = line.find(':');
     if (colonPos == std::string_view::npos) {
       continue; // Malformed header line
