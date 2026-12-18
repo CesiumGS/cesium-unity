@@ -158,7 +158,14 @@ void parseAndSetAllHeaders(const std::string& s, HttpHeaders& headers) {
   std::vector<std::string_view> lines =
       StringHelpers::splitOnCharacter(s, '\n');
 
-  for (const std::string_view& line : lines) {
+  for (std::string_view line : lines) {
+    // Unity joins response headers with "\r\n". StringHelpers::trimWhitespace
+    // only trims spaces and tabs, so strip the trailing carriage return here;
+    // otherwise header values such as "no-store\r" fail directive matching.
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+
     size_t colonPos = line.find(':');
     if (colonPos == std::string_view::npos) {
       continue; // Malformed header line
