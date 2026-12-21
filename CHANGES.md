@@ -1,5 +1,11 @@
 # Change Log {#changes}
 
+## Next release
+
+##### Fixes :wrench:
+
+- Web builds use the browser HTTP cache for Cesium requests and skip the extra SQLite request cache.
+
 ## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:
