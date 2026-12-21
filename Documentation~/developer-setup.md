@@ -8,21 +8,20 @@ This is a summary of the setup and workflows for developers who want to modify t
 ### Prerequisites
 
 * CMake v3.18 or later (the latest version is recommended)
-* [.NET SDK v9.0](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)
+* The [.NET SDK version specified in `global.json`](https://github.com/CesiumGS/cesium-unity/blob/main/global.json).
+* The [.NET 9 runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) if you will run the packaging tool in `Build~`.
 * If you're using Visual Studio, you need Visual Studio 2022.
 * No matter what compiler you're using, it needs to have solid support for C++20.
-* Unity 2022.3+ (the latest version of the Unity 2022.3 LTS release is recommended)
+* Unity 2022.3 or later for general plugin development in the Editor (the latest Unity 2022.3 LTS patch is recommended). See [Web packaging prerequisites](#web-packaging-prerequisites) for the Web target.
 * On Windows, support for long file paths must be enabled, or you are likely to see build errors. See [Maximum Path Length Limitation](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry#enable-long-paths-in-windows-10-version-1607-and-later).
 * For best JPEG-decoding performance, you must have [nasm](https://www.nasm.us/) installed so that CMake can find it. Everything will work fine without it, just slower.
 
-The built Cesium for Unity Assembly will run on much older versions of .NET, including the version of Mono included in Unity. However, these very recent versions are required for the C#<->C++ interop code generator (Reinterop). 
+The built Cesium for Unity assembly supports older .NET runtimes, including the Mono runtime in Unity. The pinned .NET SDK builds the C# and C++ interop code generator (Reinterop).
 
-**DO NOT** download .NET SDK v10.0 or later, or else Reinterop will not successfully build.
+To check the tools, run these commands from the Cesium for Unity checkout.
 
-To make sure things are set up correctly, open a command-prompt (PowerShell is a good choice on Windows) and run:
-
-* `dotnet --version` and verify that it reports 9.0
-* `cmake --version` and verify that it reports 3.18 or later
+* `dotnet --version` and verify that it reports an SDK version supported by `global.json`.
+* `cmake --version` and verify that it reports 3.18 or later.
 
 ### Setting up the development environment
 
@@ -133,7 +132,7 @@ The cesium-unity-samples project has several scenes that help you to quickly get
 
 ## Packaging Cesium for Unity
 
-To create a release package of Cesium for Unity, suitable to be installed with the Unity Package Manager, do the following (adjust the Unity path for your system):
+This Windows example creates a release package of Cesium for Unity that you can install with the Unity Package Manager. Adjust the Unity path for your system.
 
 ```
 $ENV:UNITY="C:\Program Files\Unity\Hub\Editor\2022.3.41f1\Editor\Unity.exe"
@@ -142,10 +141,22 @@ cd c:\cesium\CesiumForUnityBuildProject\Packages
 git clone --recurse-submodules git@github.com:CesiumGS/cesium-unity.git com.cesium.unity
 cd com.cesium.unity
 dotnet publish Reinterop~ -o .
-dotnet run --project Build~
+dotnet run --project Build~ package --platform Windows --unity-executable "$ENV:UNITY"
 ```
 
 On success, the built .tar.gz package is found in the root directory of the project (e.g. `c:\cesium\CesiumForUnityBuildProject`).
+
+### Web packaging prerequisites {#web-packaging-prerequisites}
+
+To package Cesium for Unity for Web, install Unity 6 or later with the Web Build Support module. Unity supplies Emscripten with this module. See the [Web platform requirements](supported-platforms.md#web) for player settings and hosting requirements.
+
+Install [Ninja](https://ninja-build.org/) and make `cmake` and `ninja` available on `PATH` before starting Unity. The native Web build selects CMake's Ninja generator (`-G Ninja`). If the build cannot find Ninja, check the native `build.log` shown in Unity and run `ninja --version` in the environment that launches Unity.
+
+Follow the packaging setup above and set `UNITY` to the path to your Unity 6 or later Editor executable. Package the Web target with the following command.
+
+```
+dotnet run --project Build~ package --platform Web --unity-executable "$ENV:UNITY"
+```
 
 ## Running Tests
 
