@@ -66,6 +66,11 @@ void initializeExternals() {
   CESIUM_ASSERT(pWebRequestAccessor == nullptr);
 
   try {
+#ifdef __EMSCRIPTEN__
+    // Web requests use the browser's HTTP cache.
+    pWebRequestAccessor = std::make_shared<UnityEmscriptenAssetAccessor>();
+    pAccessor = std::make_shared<GunzipAssetAccessor>(pWebRequestAccessor);
+#else
     std::string tempPath =
         UnityEngine::Application::temporaryCachePath().ToStlString();
     std::string cacheDBPath = tempPath + "/cesium-request-cache.sqlite";
@@ -74,12 +79,7 @@ void initializeExternals() {
         CesiumForUnity::CesiumRuntimeSettings::requestsPerCachePrune();
     uint64_t maxItems = CesiumForUnity::CesiumRuntimeSettings::maxItems();
 
-    pWebRequestAccessor =
-#ifdef __EMSCRIPTEN__
-        std::make_shared<UnityEmscriptenAssetAccessor>();
-#else
-        std::make_shared<UnityWebRequestAssetAccessor>();
-#endif
+    pWebRequestAccessor = std::make_shared<UnityWebRequestAssetAccessor>();
 
     pAccessor = std::make_shared<GunzipAssetAccessor>(
         std::make_shared<CachingAssetAccessor>(
@@ -90,6 +90,7 @@ void initializeExternals() {
                 cacheDBPath,
                 maxItems),
             requestsPerCachePrune));
+#endif
 
     pTaskProcessor = std::make_shared<UnityTaskProcessor>();
     asyncSystem.emplace(pTaskProcessor);
