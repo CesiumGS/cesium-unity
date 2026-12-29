@@ -6,6 +6,8 @@
 
 - Added support for loading 3D Tiles 2.0 tilesets (i.e., glTF 2.1 models) from Cesium ion in `Cesium3DTileset`.
 
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.67.0 to v0.68.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
 ## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:
