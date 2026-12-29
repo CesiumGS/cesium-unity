@@ -4,14 +4,17 @@
 #include "TextureLoader.h"
 #include "TilesetMaterialProperties.h"
 #include "UnityLifetime.h"
+#include "UnityPrepareGaussianSplatResource.h"
 #include "UnityTransforms.h"
 
+#include <Cesium3DTiles/TileRefine.h>
 #include <Cesium3DTilesSelection/Tile.h>
 #include <Cesium3DTilesSelection/Tileset.h>
 #include <CesiumGeometry/Transforms.h>
 #include <CesiumGeospatial/Ellipsoid.h>
 #include <CesiumGltf/AccessorView.h>
 #include <CesiumGltf/ExtensionExtMeshFeatures.h>
+#include <CesiumGltf/ExtensionKhrGaussianSplatting.h>
 #include <CesiumGltf/ExtensionKhrMaterialsUnlit.h>
 #include <CesiumGltf/ExtensionKhrTextureTransform.h>
 #include <CesiumGltf/ExtensionModelExtStructuralMetadata.h>
@@ -35,6 +38,9 @@
 #include <DotNet/CesiumForUnity/CesiumPrimitiveFeatures.h>
 #include <DotNet/CesiumForUnity/CesiumPropertyTable.h>
 #include <DotNet/CesiumForUnity/Helpers.h>
+#include <DotNet/Gsplat/GsplatAsset.h>
+#include <DotNet/Gsplat/GsplatAssetSpark.h>
+#include <DotNet/Gsplat/GsplatRenderer.h>
 #include <DotNet/System/Array1.h>
 #include <DotNet/System/Collections/Generic/List1.h>
 #include <DotNet/System/Object.h>
@@ -42,7 +48,9 @@
 #include <DotNet/Unity/Collections/LowLevel/Unsafe/NativeArrayUnsafeUtility.h>
 #include <DotNet/Unity/Collections/NativeArray1.h>
 #include <DotNet/Unity/Collections/NativeArrayOptions.h>
+#include <DotNet/Unity/Mathematics/uint4.h>
 #include <DotNet/UnityEngine/Application.h>
+#include <DotNet/UnityEngine/ColorSpace.h>
 #include <DotNet/UnityEngine/Debug.h>
 #include <DotNet/UnityEngine/FilterMode.h>
 #include <DotNet/UnityEngine/HideFlags.h>
@@ -56,6 +64,7 @@
 #include <DotNet/UnityEngine/MeshRenderer.h>
 #include <DotNet/UnityEngine/MeshTopology.h>
 #include <DotNet/UnityEngine/Object.h>
+#include <DotNet/UnityEngine/QualitySettings.h>
 #include <DotNet/UnityEngine/Quaternion.h>
 #include <DotNet/UnityEngine/Rendering/CullMode.h>
 #include <DotNet/UnityEngine/Rendering/IndexFormat.h>
@@ -63,29 +72,36 @@
 #include <DotNet/UnityEngine/Rendering/SubMeshDescriptor.h>
 #include <DotNet/UnityEngine/Rendering/VertexAttributeDescriptor.h>
 #include <DotNet/UnityEngine/Resources.h>
+#include <DotNet/UnityEngine/ScriptableObject.h>
 #include <DotNet/UnityEngine/Texture.h>
 #include <DotNet/UnityEngine/TextureWrapMode.h>
 #include <DotNet/UnityEngine/Transform.h>
 #include <DotNet/UnityEngine/Vector2.h>
 #include <DotNet/UnityEngine/Vector3.h>
 #include <DotNet/UnityEngine/Vector4.h>
+#include <fmt/format.h>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstring>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 
-using namespace CesiumRasterOverlays;
-using namespace CesiumGltfContent;
+using namespace Cesium3DTiles;
 using namespace Cesium3DTilesSelection;
 using namespace CesiumForUnityNative;
 using namespace CesiumGeometry;
 using namespace CesiumGeospatial;
 using namespace CesiumGltf;
+using namespace CesiumGltfContent;
 using namespace CesiumImage;
+using namespace CesiumRasterOverlays;
 using namespace CesiumUtility;
 using namespace DotNet;
 
@@ -101,6 +117,30 @@ std::vector<TIndex> generateIndices(const int32_t count) {
     syntheticIndexBuffer[i] = static_cast<TIndex>(i);
   }
   return syntheticIndexBuffer;
+}
+
+void writeTexCoord(
+    uint8_t* pWritePos,
+    const UnityEngine::Vector2& texCoord,
+    bool packed) {
+  if (packed) {
+    uint16_t* pPacked = reinterpret_cast<uint16_t*>(pWritePos);
+    pPacked[0] = uint16_t(std::round(texCoord.x * 65535.0f));
+    pPacked[1] = uint16_t(std::round(texCoord.y * 65535.0f));
+  } else {
+    *reinterpret_cast<UnityEngine::Vector2*>(pWritePos) = texCoord;
+  }
+}
+
+bool isInUnitRange(const AccessorView<UnityEngine::Vector2>& view) {
+  for (int64_t i = 0; i < view.size(); ++i) {
+    const UnityEngine::Vector2& value = view[i];
+    if (!(value.x >= 0.0f && value.x <= 1.0f && value.y >= 0.0f &&
+          value.y <= 1.0f)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 template <typename TIndex>
@@ -137,6 +177,7 @@ void computeFlatNormals(
  */
 struct MeshDataResult {
   UnityEngine::MeshDataArray meshDataArray;
+  System::Array1<DotNet::Gsplat::GsplatAssetSpark> splatDataArray;
   std::vector<CesiumPrimitiveInfo> primitiveInfos;
 };
 
@@ -313,9 +354,181 @@ void generateMipMapsForPrimitive(
   }
 }
 
+/**
+ * @brief Receives the index and vertex data for a single primitive.
+ */
+class MeshDataWriter {
+public:
+  virtual ~MeshDataWriter() = default;
+  virtual void* setIndexBuffer(
+      int32_t indexCount,
+      UnityEngine::Rendering::IndexFormat indexFormat) = 0;
+  virtual uint8_t* setVertexBuffer(
+      int32_t vertexCount,
+      const UnityEngine::Rendering::VertexAttributeDescriptor* pAttributes,
+      int32_t attributeCount) = 0;
+  virtual void
+  setSubMesh(const UnityEngine::Rendering::SubMeshDescriptor& subMesh) = 0;
+};
+
+/**
+ * @brief Writes primitive data directly into a Unity MeshData.
+ */
+class UnityMeshDataWriter : public MeshDataWriter {
+public:
+  explicit UnityMeshDataWriter(const UnityEngine::MeshData& meshData)
+      : _meshData(meshData) {}
+
+  void* setIndexBuffer(
+      int32_t indexCount,
+      UnityEngine::Rendering::IndexFormat indexFormat) override {
+    using namespace DotNet::Unity::Collections::LowLevel::Unsafe;
+    this->_meshData.SetIndexBufferParams(indexCount, indexFormat);
+    if (indexFormat == UnityEngine::Rendering::IndexFormat::UInt16) {
+      return NativeArrayUnsafeUtility::GetUnsafeBufferPointerWithoutChecks(
+          this->_meshData.GetIndexData<uint16_t>());
+    }
+    return NativeArrayUnsafeUtility::GetUnsafeBufferPointerWithoutChecks(
+        this->_meshData.GetIndexData<uint32_t>());
+  }
+
+  uint8_t* setVertexBuffer(
+      int32_t vertexCount,
+      const UnityEngine::Rendering::VertexAttributeDescriptor* pAttributes,
+      int32_t attributeCount) override {
+    using namespace DotNet::Unity::Collections::LowLevel::Unsafe;
+    System::Array1<UnityEngine::Rendering::VertexAttributeDescriptor>
+        attributes(attributeCount);
+    for (int32_t i = 0; i < attributeCount; ++i) {
+      attributes.Item(i, pAttributes[i]);
+    }
+    this->_meshData.SetVertexBufferParams(vertexCount, attributes);
+    return static_cast<uint8_t*>(
+        NativeArrayUnsafeUtility::GetUnsafeBufferPointerWithoutChecks(
+            this->_meshData.GetVertexData<uint8_t>(0)));
+  }
+
+  void setSubMesh(
+      const UnityEngine::Rendering::SubMeshDescriptor& subMesh) override {
+    this->_meshData.subMeshCount(1);
+    this->_meshData.SetSubMesh(
+        0,
+        subMesh,
+        UnityEngine::Rendering::MeshUpdateFlags::Default);
+  }
+
+private:
+  UnityEngine::MeshData _meshData;
+};
+
+#ifdef __EMSCRIPTEN__
+/**
+ * @brief Primitive data held in native memory until it can be copied into a
+ * Unity MeshData on the main thread.
+ */
+struct BufferedMeshData {
+  int32_t indexCount = 0;
+  UnityEngine::Rendering::IndexFormat indexFormat =
+      UnityEngine::Rendering::IndexFormat::UInt16;
+  std::vector<std::byte> indices;
+  int32_t vertexCount = 0;
+  std::vector<UnityEngine::Rendering::VertexAttributeDescriptor> attributes;
+  std::vector<std::byte> vertices;
+  std::optional<UnityEngine::Rendering::SubMeshDescriptor> subMesh;
+};
+
+/**
+ * @brief Writes primitive data into a BufferedMeshData. Safe to use from any
+ * thread.
+ */
+class BufferedMeshDataWriter : public MeshDataWriter {
+public:
+  explicit BufferedMeshDataWriter(BufferedMeshData& data) : _data(data) {}
+
+  void* setIndexBuffer(
+      int32_t indexCount,
+      UnityEngine::Rendering::IndexFormat indexFormat) override {
+    size_t indexSize =
+        indexFormat == UnityEngine::Rendering::IndexFormat::UInt16 ? 2 : 4;
+    this->_data.indexCount = indexCount;
+    this->_data.indexFormat = indexFormat;
+    this->_data.indices.resize(size_t(indexCount) * indexSize);
+    return this->_data.indices.data();
+  }
+
+  uint8_t* setVertexBuffer(
+      int32_t vertexCount,
+      const UnityEngine::Rendering::VertexAttributeDescriptor* pAttributes,
+      int32_t attributeCount) override {
+    this->_data.vertexCount = vertexCount;
+    this->_data.attributes.assign(pAttributes, pAttributes + attributeCount);
+    this->_data.vertices.resize(
+        size_t(vertexCount) * getVertexStride(pAttributes, attributeCount));
+    return reinterpret_cast<uint8_t*>(this->_data.vertices.data());
+  }
+
+  void setSubMesh(
+      const UnityEngine::Rendering::SubMeshDescriptor& subMesh) override {
+    this->_data.subMesh = subMesh;
+  }
+
+private:
+  static size_t getVertexStride(
+      const UnityEngine::Rendering::VertexAttributeDescriptor* pAttributes,
+      int32_t attributeCount) {
+    using namespace DotNet::UnityEngine::Rendering;
+    size_t stride = 0;
+    for (int32_t i = 0; i < attributeCount; ++i) {
+      size_t componentSize = 4;
+      switch (pAttributes[i].format) {
+      case VertexAttributeFormat::UNorm8:
+      case VertexAttributeFormat::SNorm8:
+      case VertexAttributeFormat::UInt8:
+      case VertexAttributeFormat::SInt8:
+        componentSize = 1;
+        break;
+      case VertexAttributeFormat::Float16:
+      case VertexAttributeFormat::UNorm16:
+      case VertexAttributeFormat::SNorm16:
+      case VertexAttributeFormat::UInt16:
+      case VertexAttributeFormat::SInt16:
+        componentSize = 2;
+        break;
+      default:
+        break;
+      }
+      stride += componentSize * size_t(pAttributes[i].dimension);
+    }
+    return stride;
+  }
+
+  BufferedMeshData& _data;
+};
+
+void applyBufferedMeshData(
+    const BufferedMeshData& data,
+    const UnityEngine::MeshData& meshData) {
+  if (!data.subMesh) {
+    return;
+  }
+
+  UnityMeshDataWriter writer(meshData);
+  void* pIndices = writer.setIndexBuffer(data.indexCount, data.indexFormat);
+  std::memcpy(pIndices, data.indices.data(), data.indices.size());
+
+  uint8_t* pVertices = writer.setVertexBuffer(
+      data.vertexCount,
+      data.attributes.data(),
+      int32_t(data.attributes.size()));
+  std::memcpy(pVertices, data.vertices.data(), data.vertices.size());
+
+  writer.setSubMesh(*data.subMesh);
+}
+#endif // __EMSCRIPTEN__
+
 template <typename TIndex, class TIndexAccessor>
 void loadPrimitive(
-    UnityEngine::MeshData meshData,
+    MeshDataWriter& writer,
     CesiumPrimitiveInfo& primitiveInfo,
     const CreateModelOptions& options,
     const Model& gltf,
@@ -380,7 +593,7 @@ void loadPrimitive(
   if (computeFlatNormals && indexFormat == IndexFormat::UInt16 &&
       indexCount >= std::numeric_limits<uint16_t>::max()) {
     loadPrimitive<uint32_t>(
-        meshData,
+        writer,
         primitiveInfo,
         options,
         gltf,
@@ -394,12 +607,8 @@ void loadPrimitive(
     return;
   }
 
-  meshData.SetIndexBufferParams(indexCount, indexFormat);
-  const Unity::Collections::NativeArray1<TIndex>& dest =
-      meshData.GetIndexData<TIndex>();
-  TIndex* indices = static_cast<TIndex*>(
-      Unity::Collections::LowLevel::Unsafe::NativeArrayUnsafeUtility::
-          GetUnsafeBufferPointerWithoutChecks(dest));
+  TIndex* indices =
+      static_cast<TIndex*>(writer.setIndexBuffer(indexCount, indexFormat));
 
   for (int64_t i = 0; i < indicesView.size(); ++i) {
     indices[i] = indicesView[i];
@@ -412,6 +621,10 @@ void loadPrimitive(
   // Interleave all attributes into single stream.
   std::int32_t numberOfAttributes = 0;
   std::int32_t streamIndex = 0;
+
+  // Use compact texture coordinates, except for point clouds, whose shader
+  // reads vertex attributes directly from the vertex buffer as floats.
+  const bool packTexCoords = primitive.mode != MeshPrimitive::Mode::POINTS;
 
   assert(numberOfAttributes < MAX_ATTRIBUTES);
   descriptor[numberOfAttributes].attribute = VertexAttribute::Position;
@@ -457,6 +670,7 @@ void loadPrimitive(
   constexpr int MAX_TEX_COORDS = 8;
   int numTexCoords = 0;
   AccessorView<UnityEngine::Vector2> texCoordViews[MAX_TEX_COORDS];
+  bool texCoordPacked[MAX_TEX_COORDS] = {};
 
   // Add all texture coordinate sets TEXCOORD_i
   for (int i = 0; i < 8 && numTexCoords < MAX_TEX_COORDS; ++i) {
@@ -480,6 +694,7 @@ void loadPrimitive(
     }
 
     texCoordViews[numTexCoords] = texCoordView;
+    texCoordPacked[numTexCoords] = packTexCoords && isInUnitRange(texCoordView);
     primitiveInfo.uvIndexMap[i] = numTexCoords;
 
     // Build Unity descriptor for this attribute.
@@ -487,7 +702,9 @@ void loadPrimitive(
 
     descriptor[numberOfAttributes].attribute =
         (VertexAttribute)((int)VertexAttribute::TexCoord0 + numTexCoords);
-    descriptor[numberOfAttributes].format = VertexAttributeFormat::Float32;
+    descriptor[numberOfAttributes].format =
+        texCoordPacked[numTexCoords] ? VertexAttributeFormat::UNorm16
+                                     : VertexAttributeFormat::Float32;
     descriptor[numberOfAttributes].dimension = 2;
     descriptor[numberOfAttributes].stream = streamIndex;
 
@@ -514,6 +731,8 @@ void loadPrimitive(
     }
 
     texCoordViews[numTexCoords] = overlayTexCoordView;
+    texCoordPacked[numTexCoords] =
+        packTexCoords && isInUnitRange(overlayTexCoordView);
     primitiveInfo.rasterOverlayUvIndexMap[i] = numTexCoords;
 
     // Build Unity descriptor for this attribute.
@@ -521,7 +740,9 @@ void loadPrimitive(
 
     descriptor[numberOfAttributes].attribute =
         (VertexAttribute)((int)VertexAttribute::TexCoord0 + numTexCoords);
-    descriptor[numberOfAttributes].format = VertexAttributeFormat::Float32;
+    descriptor[numberOfAttributes].format =
+        texCoordPacked[numTexCoords] ? VertexAttributeFormat::UNorm16
+                                     : VertexAttributeFormat::Float32;
     descriptor[numberOfAttributes].dimension = 2;
     descriptor[numberOfAttributes].stream = streamIndex;
 
@@ -529,21 +750,11 @@ void loadPrimitive(
     ++numberOfAttributes;
   }
 
-  System::Array1<VertexAttributeDescriptor> attributes(numberOfAttributes);
-  for (int32_t i = 0; i < numberOfAttributes; ++i) {
-    attributes.Item(i, descriptor[i]);
-  }
-
   int32_t vertexCount = computeFlatNormals
                             ? indexCount
                             : static_cast<int32_t>(positionView.size());
-  meshData.SetVertexBufferParams(vertexCount, attributes);
-
-  NativeArray1<uint8_t> nativeVertexBuffer =
-      meshData.GetVertexData<uint8_t>(streamIndex);
-  uint8_t* pBufferStart = static_cast<uint8_t*>(
-      NativeArrayUnsafeUtility::GetUnsafeBufferPointerWithoutChecks(
-          nativeVertexBuffer));
+  uint8_t* pBufferStart =
+      writer.setVertexBuffer(vertexCount, descriptor, numberOfAttributes);
   uint8_t* pWritePos = pBufferStart;
 
   // Since the vertex buffer is dynamically interleaved, we don't have a
@@ -554,17 +765,26 @@ void loadPrimitive(
   // 3. vertex colors (skip if N/A)
   // 4. texcoords (first all TEXCOORD_i, then all _CESIUMOVERLAY_i)
 
+  const size_t normalSize = sizeof(Vector3);
+  size_t texCoordSizes[MAX_TEX_COORDS];
+  for (int i = 0; i < numTexCoords; ++i) {
+    // When packed, texcoords are UNorm16 * 2 components
+    texCoordSizes[i] = texCoordPacked[i] ? 4 : sizeof(Vector2);
+  }
+
   size_t stride = sizeof(Vector3);
   size_t normalByteOffset, colorByteOffset;
   if (hasNormals) {
     normalByteOffset = stride;
-    stride += sizeof(Vector3);
+    stride += normalSize;
   }
   if (hasVertexColors) {
     colorByteOffset = stride;
     stride += sizeof(uint32_t);
   }
-  stride += numTexCoords * sizeof(Vector2);
+  for (int i = 0; i < numTexCoords; ++i) {
+    stride += texCoordSizes[i];
+  }
 
   if (computeFlatNormals) {
     ::computeFlatNormals(
@@ -577,7 +797,7 @@ void loadPrimitive(
       TIndex vertexIndex = indices[i];
       *reinterpret_cast<Vector3*>(pWritePos) = positionView[vertexIndex];
       // skip position and normal
-      pWritePos += 2 * sizeof(Vector3);
+      pWritePos += sizeof(Vector3) + normalSize;
       // Skip the slot allocated for vertex colors, we will fill them in
       // bulk later.
       if (hasVertexColors) {
@@ -585,9 +805,11 @@ void loadPrimitive(
       }
       for (uint32_t texCoordIndex = 0; texCoordIndex < numTexCoords;
            ++texCoordIndex) {
-        *reinterpret_cast<Vector2*>(pWritePos) =
-            texCoordViews[texCoordIndex][vertexIndex];
-        pWritePos += sizeof(Vector2);
+        writeTexCoord(
+            pWritePos,
+            texCoordViews[texCoordIndex][vertexIndex],
+            texCoordPacked[texCoordIndex]);
+        pWritePos += texCoordSizes[texCoordIndex];
       }
     }
   } else {
@@ -597,7 +819,7 @@ void loadPrimitive(
 
       if (hasNormals) {
         *reinterpret_cast<Vector3*>(pWritePos) = normalView[i];
-        pWritePos += sizeof(Vector3);
+        pWritePos += normalSize;
       }
 
       // Skip the slot allocated for vertex colors, we will fill them in
@@ -608,9 +830,11 @@ void loadPrimitive(
 
       for (uint32_t texCoordIndex = 0; texCoordIndex < numTexCoords;
            ++texCoordIndex) {
-        *reinterpret_cast<Vector2*>(pWritePos) =
-            texCoordViews[texCoordIndex][i];
-        pWritePos += sizeof(Vector2);
+        writeTexCoord(
+            pWritePos,
+            texCoordViews[texCoordIndex][i],
+            texCoordPacked[texCoordIndex]);
+        pWritePos += texCoordSizes[texCoordIndex];
       }
     }
   }
@@ -635,8 +859,6 @@ void loadPrimitive(
       indices[i] = i;
     }
   }
-
-  meshData.subMeshCount(1);
 
   // TODO: use sub-meshes for glTF primitives, instead of a separate mesh
   // for each.
@@ -664,48 +886,94 @@ void loadPrimitive(
   subMeshDescriptor.firstVertex = 0;
   subMeshDescriptor.vertexCount = 0;
 
-  meshData.SetSubMesh(0, subMeshDescriptor, MeshUpdateFlags::Default);
+  writer.setSubMesh(subMeshDescriptor);
 }
 } // namespace
 
-int32_t countPrimitives(const CesiumGltf::Model& model) {
-  int32_t numberOfPrimitives = 0;
+/**
+ * @brief Counts the primitives of each type in the given glTF model.
+ * @return A tuple of {numMeshPrimitives, numSplatPrimitives}.
+ */
+std::tuple<int32_t, int32_t> countPrimitives(const CesiumGltf::Model& model) {
+  int32_t numberOfMeshPrimitives = 0;
+  int32_t numberOfSplatPrimitives = 0;
   model.forEachPrimitiveInScene(
       -1,
-      [&numberOfPrimitives](
+      [&numberOfMeshPrimitives, &numberOfSplatPrimitives](
           const Model& gltf,
           const Node& node,
           const Mesh& mesh,
           const MeshPrimitive& primitive,
-          const glm::dmat4& transform) { ++numberOfPrimitives; });
-  return numberOfPrimitives;
+          const glm::dmat4& transform) {
+        if (primitive.hasExtension<ExtensionKhrGaussianSplatting>() &&
+            primitive.mode == MeshPrimitive::Mode::POINTS) {
+          ++numberOfSplatPrimitives;
+        } else {
+          ++numberOfMeshPrimitives;
+        }
+      });
+  return {numberOfMeshPrimitives, numberOfSplatPrimitives};
 }
 
-void populateMeshDataArray(
-    MeshDataResult& meshDataResult,
+/**
+ * @brief Converts each primitive of the model into Unity mesh data, written
+ * through the MeshDataWriter returned by `makeWriter(primitiveIndex)`.
+ */
+template <typename TMakeWriter>
+void populateMeshData(
+    std::vector<CesiumPrimitiveInfo>& primitiveInfos,
     TileLoadResult& tileLoadResult,
-    const CreateModelOptions& options) {
+    const CreateModelOptions& options,
+    TMakeWriter&& makeWriter) {
   CesiumGltf::Model* pModel =
       std::get_if<CesiumGltf::Model>(&tileLoadResult.contentKind);
   if (!pModel)
     return;
 
   int32_t meshDataInstance = 0;
+  int32_t splatDataInstance = 0;
 
-  meshDataResult.primitiveInfos.reserve(countPrimitives(*pModel));
+  // Android build doesn't like structured bindings, so we use std::get instead.
+  const std::tuple<int32_t, int32_t> counts = countPrimitives(*pModel);
+  primitiveInfos.reserve(size_t(std::get<0>(counts) + std::get<1>(counts)));
 
   pModel->forEachPrimitiveInScene(
       -1,
-      [&meshDataResult, &meshDataInstance, pModel, &options](
+      [&primitiveInfos,
+       &splatDataInstance,
+       &meshDataInstance,
+       &makeWriter,
+       pModel,
+       &options](
           const Model& gltf,
           const Node& node,
           const Mesh& mesh,
           const MeshPrimitive& primitive,
           const glm::dmat4& transform) {
-        UnityEngine::MeshData meshData =
-            meshDataResult.meshDataArray[meshDataInstance++];
-        CesiumPrimitiveInfo& primitiveInfo =
-            meshDataResult.primitiveInfos.emplace_back();
+        CesiumPrimitiveInfo& primitiveInfo = primitiveInfos.emplace_back();
+
+        if (const auto* pGaussianSplattingExtension =
+                primitive.getExtension<
+                    CesiumGltf::ExtensionKhrGaussianSplatting>()) {
+          if (primitive.mode == MeshPrimitive::Mode::POINTS) {
+            // The splat asset itself is populated by populateGsplatAssets.
+            primitiveInfo.gsplatIndex = splatDataInstance++;
+            primitiveInfo.gsplatIsLinear =
+                pGaussianSplattingExtension->colorSpace ==
+                CesiumGltf::ExtensionKhrGaussianSplatting::ColorSpace::
+                    lin_rec709_display;
+            return;
+          }
+        }
+
+        auto writer = makeWriter(meshDataInstance++);
+
+        if (primitive
+                .hasExtension<CesiumGltf::ExtensionKhrGaussianSplatting>()) {
+          // Gaussian splatting extension requires the primitive to be of type
+          // POINTS. If it's not, we ignore this primitive.
+          return;
+        }
 
         auto positionAccessorIt = primitive.attributes.find("POSITION");
         if (positionAccessorIt == primitive.attributes.end()) {
@@ -729,7 +997,7 @@ void populateMeshDataArray(
           int32_t indexCount = static_cast<int32_t>(positionView.size());
           if (indexCount > std::numeric_limits<std::uint16_t>::max()) {
             loadPrimitive<std::uint32_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -742,7 +1010,7 @@ void populateMeshDataArray(
                 positionView);
           } else {
             loadPrimitive<std::uint16_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -760,7 +1028,7 @@ void populateMeshDataArray(
           case Accessor::ComponentType::BYTE: {
             AccessorView<int8_t> indexAccessor(gltf, primitive.indices);
             loadPrimitive<std::uint16_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -776,7 +1044,7 @@ void populateMeshDataArray(
           case Accessor::ComponentType::UNSIGNED_BYTE: {
             AccessorView<uint8_t> indexAccessor(gltf, primitive.indices);
             loadPrimitive<std::uint16_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -792,7 +1060,7 @@ void populateMeshDataArray(
           case Accessor::ComponentType::SHORT: {
             AccessorView<int16_t> indexAccessor(gltf, primitive.indices);
             loadPrimitive<std::uint16_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -808,7 +1076,7 @@ void populateMeshDataArray(
           case Accessor::ComponentType::UNSIGNED_SHORT: {
             AccessorView<uint16_t> indexAccessor(gltf, primitive.indices);
             loadPrimitive<std::uint16_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -824,7 +1092,7 @@ void populateMeshDataArray(
           case Accessor::ComponentType::UNSIGNED_INT: {
             AccessorView<uint32_t> indexAccessor(gltf, primitive.indices);
             loadPrimitive<std::uint32_t>(
-                meshData,
+                writer,
                 primitiveInfo,
                 options,
                 gltf,
@@ -842,6 +1110,63 @@ void populateMeshDataArray(
           }
         }
       });
+}
+
+/**
+ * @brief Populates the splat assets for each Gaussian splat primitive of the
+ * model, in the same order in which `populateMeshData` assigns their
+ * `gsplatIndex`.
+ */
+void populateGsplatAssets(
+    const CesiumGltf::Model& model,
+    const System::Array1<DotNet::Gsplat::GsplatAssetSpark>& splatAssets) {
+  int32_t splatDataInstance = 0;
+  model.forEachPrimitiveInScene(
+      -1,
+      [&splatAssets, &splatDataInstance](
+          const Model& gltf,
+          const Node& /*node*/,
+          const Mesh& /*mesh*/,
+          const MeshPrimitive& primitive,
+          const glm::dmat4& /*transform*/) {
+        if (primitive.hasExtension<ExtensionKhrGaussianSplatting>() &&
+            primitive.mode == MeshPrimitive::Mode::POINTS) {
+          DotNet::Gsplat::GsplatAssetSpark splatAsset =
+              splatAssets[splatDataInstance++];
+          populateGsplatAsset(gltf, primitive, splatAsset);
+        }
+      });
+}
+
+/**
+ * @brief Creates an empty splat asset for each Gaussian splat primitive. Must
+ * be called from the main thread.
+ */
+System::Array1<DotNet::Gsplat::GsplatAssetSpark>
+createGsplatAssets(int32_t numberOfSplatPrimitives) {
+  System::Array1<DotNet::Gsplat::GsplatAssetSpark> gsplatAssets(
+      numberOfSplatPrimitives);
+  for (int32_t i = 0; i < numberOfSplatPrimitives; i++) {
+    DotNet::Gsplat::GsplatAssetSpark asset =
+        UnityEngine::ScriptableObject::CreateInstance<
+            DotNet::Gsplat::GsplatAssetSpark>();
+    asset.hideFlags(UnityEngine::HideFlags::HideAndDontSave);
+    gsplatAssets.Item(i, asset);
+  }
+  return gsplatAssets;
+}
+
+void destroyGsplatAssets(
+    const System::Array1<DotNet::Gsplat::GsplatAssetSpark>& splatAssets) {
+  if (splatAssets == nullptr) {
+    return;
+  }
+  for (int32_t i = 0, len = splatAssets.Length(); i < len; ++i) {
+    DotNet::Gsplat::GsplatAssetSpark asset = splatAssets[i];
+    if (asset != nullptr) {
+      UnityLifetime::Destroy(asset);
+    }
+  }
 }
 
 bool isDegenerateTriangleMesh(const UnityEngine::Mesh& mesh) {
@@ -867,8 +1192,181 @@ bool isDegenerateTriangleMesh(const UnityEngine::Mesh& mesh) {
  */
 struct LoadThreadResult {
   System::Array1<UnityEngine::Mesh> meshes;
+  System::Array1<DotNet::Gsplat::GsplatAssetSpark> splatAssets;
   std::vector<CesiumPrimitiveInfo> primitiveInfos{};
 };
+
+namespace {
+
+/**
+ * @brief Removes encoded image and compressed mesh bytes from the model's
+ * buffers once they have been decoded.
+ */
+void compactModelBuffers(Model& model) {
+  for (CesiumGltf::Image& image : model.images) {
+    if (image.pAsset) {
+      image.bufferView = -1;
+    }
+  }
+
+  GltfUtilities::removeUnusedBufferViews(model);
+  GltfUtilities::removeUnusedBuffers(model);
+
+  for (size_t i = 0; i < model.buffers.size(); ++i) {
+    CesiumGltf::Buffer& buffer = model.buffers[i];
+    if (size_t(buffer.byteLength) == buffer.cesium.data.size()) {
+      GltfUtilities::compactBuffer(model, int32_t(i));
+      buffer.cesium.data.shrink_to_fit();
+    }
+  }
+}
+
+struct IntermediateLoadThreadResult {
+  MeshDataResult meshDataResult;
+  TileLoadResult tileLoadResult;
+};
+
+/**
+ * @brief Creates Unity meshes from populated MeshData. Must be called from
+ * the main thread.
+ */
+CesiumAsync::Future<TileLoadResultAndRenderResources> createMeshes(
+    const CesiumAsync::AsyncSystem& asyncSystem,
+    const UnityEngine::GameObject& tileset,
+    IntermediateLoadThreadResult&& workerResult) {
+  if (tileset == nullptr) {
+    // Tileset GameObject was deleted while we were loading a tile
+    // (possibly play mode was exited or another cause).
+    workerResult.meshDataResult.meshDataArray.Dispose();
+    destroyGsplatAssets(workerResult.meshDataResult.splatDataArray);
+    return asyncSystem.createResolvedFuture(TileLoadResultAndRenderResources{
+        std::move(workerResult.tileLoadResult),
+        nullptr});
+  }
+  bool shouldCreatePhysicsMeshes = false;
+  bool shouldShowTilesInHierarchy = false;
+
+  auto tilesetComponent =
+      tileset.GetComponent<DotNet::CesiumForUnity::Cesium3DTileset>();
+  if (tilesetComponent != nullptr) {
+    shouldCreatePhysicsMeshes = tilesetComponent.createPhysicsMeshes();
+    shouldShowTilesInHierarchy = tilesetComponent.showTilesInHierarchy();
+  }
+
+  const UnityEngine::MeshDataArray& meshDataArray =
+      workerResult.meshDataResult.meshDataArray;
+  // Gaussian splat primitives don't have a mesh, so collect the primitive
+  // mode of each mesh in mesh order.
+  std::vector<int32_t> meshModes;
+  meshModes.reserve(size_t(meshDataArray.Length()));
+  for (const CesiumPrimitiveInfo& primitiveInfo :
+       workerResult.meshDataResult.primitiveInfos) {
+    if (primitiveInfo.gsplatIndex == -1) {
+      meshModes.push_back(primitiveInfo.mode);
+    }
+  }
+
+  // Create meshes and populate them from the MeshData created in
+  // the worker thread. Sadly, this must be done in the main
+  // thread, too.
+  System::Array1<UnityEngine::Mesh> meshes(meshDataArray.Length());
+  for (int32_t i = 0, len = meshes.Length(); i < len; ++i) {
+    UnityEngine::Mesh unityMesh =
+        CesiumForUnity::CesiumObjectPools::MeshPool().Get();
+    // Don't let Unity unload this mesh during the time in between
+    // when we create it and when we attach it to a GameObject.
+    if (shouldShowTilesInHierarchy) {
+      unityMesh.hideFlags(UnityEngine::HideFlags::HideAndDontSave);
+    } else {
+      unityMesh.hideFlags(
+          UnityEngine::HideFlags::HideAndDontSave |
+          UnityEngine::HideFlags::HideInHierarchy);
+    }
+
+    meshes.Item(i, unityMesh);
+  }
+
+  // TODO: Validate indices in the worker thread, and then ask Unity
+  // not to do it here by setting
+  // MeshUpdateFlags::DontValidateIndices.
+  UnityEngine::Mesh::ApplyAndDisposeWritableMeshData(
+      meshDataArray,
+      meshes,
+      UnityEngine::Rendering::MeshUpdateFlags::Default);
+
+  // TODO: we should be able to do this in the worker thread, even if
+  // we have to do it manually.
+  for (int32_t i = 0, len = meshes.Length(); i < len; ++i) {
+    meshes[i].RecalculateBounds();
+  }
+
+#ifdef __EMSCRIPTEN__
+  if (!shouldCreatePhysicsMeshes) {
+    // Free Unity's CPU copy of the mesh data. Point clouds still need it.
+    for (int32_t i = 0, len = meshes.Length(); i < len; ++i) {
+      if (meshModes[size_t(i)] != CesiumGltf::MeshPrimitive::Mode::POINTS) {
+        meshes[i].UploadMeshData(true);
+      }
+    }
+  }
+#endif
+
+  if (shouldCreatePhysicsMeshes) {
+    // Baking physics meshes takes awhile, so do that in a
+    // worker thread.
+    const std::uint64_t len = meshes.Length();
+    std::vector<std::uint64_t> objectIds;
+    for (uint64_t i = 0; i < len; ++i) {
+      // Don't attempt to bake a physics mesh from points, lines, or
+      // an invalid triangle mesh.
+      switch (meshModes[i]) {
+      case CesiumGltf::MeshPrimitive::Mode::POINTS:
+      case CesiumGltf::MeshPrimitive::Mode::LINES:
+        continue;
+      default:
+        if (isDegenerateTriangleMesh(meshes[i])) {
+          continue;
+        }
+      }
+
+      objectIds.push_back(CesiumForUnity::Helpers::GetObjectId(meshes[i]));
+    }
+
+    if (objectIds.size() > 0) {
+#ifndef __EMSCRIPTEN__
+      return asyncSystem.runInWorkerThread(
+#else
+      // Unity Wasm can only access managed code from the main thread.
+      return asyncSystem.runInMainThread(
+#endif
+          [workerResult = std::move(workerResult),
+           objectIds = std::move(objectIds),
+           meshes = std::move(meshes)]() mutable {
+            for (std::uint64_t objectID : objectIds) {
+              CesiumForUnity::Helpers::BakeMeshFromId(objectID);
+            }
+
+            LoadThreadResult* pResult = new LoadThreadResult{
+                std::move(meshes),
+                std::move(workerResult.meshDataResult.splatDataArray),
+                std::move(workerResult.meshDataResult.primitiveInfos)};
+            return TileLoadResultAndRenderResources{
+                std::move(workerResult.tileLoadResult),
+                pResult};
+          });
+    }
+  }
+
+  LoadThreadResult* pResult = new LoadThreadResult{
+      std::move(meshes),
+      std::move(workerResult.meshDataResult.splatDataArray),
+      std::move(workerResult.meshDataResult.primitiveInfos)};
+  return asyncSystem.createResolvedFuture(TileLoadResultAndRenderResources{
+      std::move(workerResult.tileLoadResult),
+      pResult});
+}
+
+} // namespace
 
 UnityPrepareRendererResources::UnityPrepareRendererResources(
     const UnityEngine::GameObject& tilesetGameObject)
@@ -887,39 +1385,115 @@ UnityPrepareRendererResources::prepareInLoadThread(
     return asyncSystem.createResolvedFuture(
         TileLoadResultAndRenderResources{std::move(tileLoadResult), nullptr});
 
-  int32_t numberOfPrimitives = countPrimitives(*pModel);
+  compactModelBuffers(*pModel);
 
-  struct IntermediateLoadThreadResult {
-    MeshDataResult meshDataResult;
-    TileLoadResult tileLoadResult;
-  };
+  // Android build doesn't like structured bindings, so we use std::get instead.
+  const std::tuple<int32_t, int32_t> counts = countPrimitives(*pModel);
+  const int32_t numberOfMeshPrimitives = std::get<0>(counts);
+  const int32_t numberOfSplatPrimitives = std::get<1>(counts);
 
-  return asyncSystem
-      .runInMainThread([numberOfPrimitives]() {
-        // Allocate a MeshDataArray for the primitives.
-        // Unfortunately, this must be done on the main thread.
-        return UnityEngine::Mesh::AllocateWritableMeshData(numberOfPrimitives);
-      })
-#ifndef __EMSCRIPTEN__
-      .thenInWorkerThread(
+  const auto* pOptions = std::any_cast<CreateModelOptions>(&rendererOptions);
+  const CreateModelOptions options =
+      pOptions ? *pOptions : CreateModelOptions{};
+
+#ifdef __EMSCRIPTEN__
+  // Managed code can only be called from the main thread, so build the mesh
+  // data in native memory here and only copy it into Unity there.
+  std::vector<BufferedMeshData> bufferedMeshes(
+      static_cast<size_t>(numberOfMeshPrimitives));
+  std::vector<CesiumPrimitiveInfo> primitiveInfos;
+  populateMeshData(
+      primitiveInfos,
+      tileLoadResult,
+      options,
+      [&bufferedMeshes](int32_t i) {
+        return BufferedMeshDataWriter(bufferedMeshes[size_t(i)]);
+      });
+
+  return asyncSystem.runInMainThread([asyncSystem,
+                                      numberOfSplatPrimitives,
+                                      tileset = this->_tilesetGameObject,
+                                      tileLoadResult =
+                                          std::move(tileLoadResult),
+                                      bufferedMeshes =
+                                          std::move(bufferedMeshes),
+                                      primitiveInfos =
+                                          std::move(primitiveInfos)]() mutable {
+    if (tileset == nullptr) {
+      return asyncSystem.createResolvedFuture(
+          TileLoadResultAndRenderResources{std::move(tileLoadResult), nullptr});
+    }
+
+    UnityEngine::MeshDataArray meshDataArray =
+        UnityEngine::Mesh::AllocateWritableMeshData(
+            int32_t(bufferedMeshes.size()));
+    ScopeGuard sg([&meshDataArray]() { meshDataArray.Dispose(); });
+    for (size_t i = 0; i < bufferedMeshes.size(); ++i) {
+      applyBufferedMeshData(bufferedMeshes[i], meshDataArray[int32_t(i)]);
+    }
+    sg.release();
+    bufferedMeshes.clear();
+
+    // Unity Wasm can only access managed code from the main thread, so the
+    // splat assets are populated here.
+    System::Array1<DotNet::Gsplat::GsplatAssetSpark> splatAssets =
+        createGsplatAssets(numberOfSplatPrimitives);
+    if (const CesiumGltf::Model* pModel =
+            std::get_if<CesiumGltf::Model>(&tileLoadResult.contentKind)) {
+      populateGsplatAssets(*pModel, splatAssets);
+    }
+
+    return createMeshes(
+        asyncSystem,
+        tileset,
+        IntermediateLoadThreadResult{
+            MeshDataResult{
+                std::move(meshDataArray),
+                std::move(splatAssets),
+                std::move(primitiveInfos)},
+            std::move(tileLoadResult)});
+  });
 #else
-      // Unity Wasm can only access managed code from the main thread.
-      .thenInMainThread(
-#endif
-          [tileLoadResult = std::move(tileLoadResult), rendererOptions](
-              UnityEngine::MeshDataArray&& meshDataArray) mutable {
-            MeshDataResult meshDataResult{std::move(meshDataArray), {}};
+  return asyncSystem
+      .runInMainThread(
+          [numberOfMeshPrimitives, numberOfSplatPrimitives]()
+              -> std::tuple<
+                  UnityEngine::MeshDataArray,
+                  System::Array1<DotNet::Gsplat::GsplatAssetSpark>> {
+            // Allocate a MeshDataArray for the primitives.
+            // Unfortunately, this must be done on the main thread.
+            return {
+                UnityEngine::Mesh::AllocateWritableMeshData(
+                    numberOfMeshPrimitives),
+                createGsplatAssets(numberOfSplatPrimitives)};
+          })
+      .thenInWorkerThread(
+          [tileLoadResult = std::move(tileLoadResult),
+           options](std::tuple<
+                    UnityEngine::MeshDataArray,
+                    System::Array1<DotNet::Gsplat::GsplatAssetSpark>>&&
+                        result) mutable {
+            MeshDataResult meshDataResult{
+                std::move(std::get<0>(result)),
+                std::move(std::get<1>(result)),
+                {}};
             // Free the MeshDataArray if something goes wrong.
             ScopeGuard sg([&meshDataResult]() {
               meshDataResult.meshDataArray.Dispose();
             });
 
-            const auto* pOptions =
-                std::any_cast<CreateModelOptions>(&rendererOptions);
-            if (pOptions)
-              populateMeshDataArray(meshDataResult, tileLoadResult, *pOptions);
-            else
-              populateMeshDataArray(meshDataResult, tileLoadResult, {});
+            populateMeshData(
+                meshDataResult.primitiveInfos,
+                tileLoadResult,
+                options,
+                [&array = meshDataResult.meshDataArray](int32_t i) {
+                  return UnityMeshDataWriter(array[i]);
+                });
+            if (const CesiumGltf::Model* pModel =
+                    std::get_if<CesiumGltf::Model>(
+                        &tileLoadResult.contentKind)) {
+              populateGsplatAssets(*pModel, meshDataResult.splatDataArray);
+            }
 
             // We're returning the MeshDataArray, so don't free it.
             sg.release();
@@ -930,120 +1504,9 @@ UnityPrepareRendererResources::prepareInLoadThread(
       .thenInMainThread(
           [asyncSystem, tileset = this->_tilesetGameObject](
               IntermediateLoadThreadResult&& workerResult) mutable {
-            if (tileset == nullptr) {
-              // Tileset GameObject was deleted while we were loading a tile
-              // (possibly play mode was exited or another cause).
-              return asyncSystem.createResolvedFuture(
-                  TileLoadResultAndRenderResources{
-                      std::move(workerResult.tileLoadResult),
-                      nullptr});
-            }
-            bool shouldCreatePhysicsMeshes = false;
-            bool shouldShowTilesInHierarchy = false;
-
-            auto tilesetComponent =
-                tileset.GetComponent<DotNet::CesiumForUnity::Cesium3DTileset>();
-            if (tilesetComponent != nullptr) {
-              shouldCreatePhysicsMeshes =
-                  tilesetComponent.createPhysicsMeshes();
-              shouldShowTilesInHierarchy =
-                  tilesetComponent.showTilesInHierarchy();
-            }
-
-            const UnityEngine::MeshDataArray& meshDataArray =
-                workerResult.meshDataResult.meshDataArray;
-            const std::vector<CesiumPrimitiveInfo>& primitiveInfos =
-                workerResult.meshDataResult.primitiveInfos;
-
-            // Create meshes and populate them from the MeshData created in
-            // the worker thread. Sadly, this must be done in the main
-            // thread, too.
-            System::Array1<UnityEngine::Mesh> meshes(meshDataArray.Length());
-            for (int32_t i = 0, len = meshes.Length(); i < len; ++i) {
-              UnityEngine::Mesh unityMesh =
-                  CesiumForUnity::CesiumObjectPools::MeshPool().Get();
-              // Don't let Unity unload this mesh during the time in between
-              // when we create it and when we attach it to a GameObject.
-              if (shouldShowTilesInHierarchy) {
-                unityMesh.hideFlags(UnityEngine::HideFlags::HideAndDontSave);
-              } else {
-                unityMesh.hideFlags(
-                    UnityEngine::HideFlags::HideAndDontSave |
-                    UnityEngine::HideFlags::HideInHierarchy);
-              }
-
-              meshes.Item(i, unityMesh);
-            }
-
-            // TODO: Validate indices in the worker thread, and then ask Unity
-            // not to do it here by setting
-            // MeshUpdateFlags::DontValidateIndices.
-            UnityEngine::Mesh::ApplyAndDisposeWritableMeshData(
-                meshDataArray,
-                meshes,
-                UnityEngine::Rendering::MeshUpdateFlags::Default);
-
-            // TODO: we should be able to do this in the worker thread, even if
-            // we have to do it manually.
-            for (int32_t i = 0, len = meshes.Length(); i < len; ++i) {
-              meshes[i].RecalculateBounds();
-            }
-
-            if (shouldCreatePhysicsMeshes) {
-              // Baking physics meshes takes awhile, so do that in a
-              // worker thread.
-              const std::uint64_t len = meshes.Length();
-              std::vector<std::uint64_t> objectIds;
-              for (uint64_t i = 0; i < len; ++i) {
-                // Don't attempt to bake a physics mesh from points, lines, or
-                // an invalid triangle mesh.
-                switch (primitiveInfos[i].mode) {
-                case CesiumGltf::MeshPrimitive::Mode::POINTS:
-                case CesiumGltf::MeshPrimitive::Mode::LINES:
-                  continue;
-                default:
-                  if (isDegenerateTriangleMesh(meshes[i])) {
-                    continue;
-                  }
-                }
-
-                objectIds.push_back(
-                    CesiumForUnity::Helpers::GetObjectId(meshes[i]));
-              }
-
-              if (objectIds.size() > 0) {
-#ifndef __EMSCRIPTEN__
-                return asyncSystem.runInWorkerThread(
-#else
-                // Unity Wasm can only access managed code from the main thread.
-                return asyncSystem.runInMainThread(
-#endif
-                    [workerResult = std::move(workerResult),
-                     objectIds = std::move(objectIds),
-                     meshes = std::move(meshes)]() mutable {
-                      for (std::uint64_t objectID : objectIds) {
-                        CesiumForUnity::Helpers::BakeMeshFromId(objectID);
-                      }
-
-                      LoadThreadResult* pResult = new LoadThreadResult{
-                          std::move(meshes),
-                          std::move(
-                              workerResult.meshDataResult.primitiveInfos)};
-                      return TileLoadResultAndRenderResources{
-                          std::move(workerResult.tileLoadResult),
-                          pResult};
-                    });
-              }
-            }
-
-            LoadThreadResult* pResult = new LoadThreadResult{
-                std::move(meshes),
-                std::move(workerResult.meshDataResult.primitiveInfos)};
-            return asyncSystem.createResolvedFuture(
-                TileLoadResultAndRenderResources{
-                    std::move(workerResult.tileLoadResult),
-                    pResult});
+            return createMeshes(asyncSystem, tileset, std::move(workerResult));
           });
+#endif
 }
 
 namespace {
@@ -1382,6 +1845,64 @@ void setGltfMaterialParameterValues(
 }
 } // namespace
 
+namespace {
+
+void addTextureSource(
+    const Model& model,
+    int32_t textureIndex,
+    std::unordered_set<int32_t>& images) {
+  const CesiumGltf::Texture* pTexture =
+      Model::getSafe(&model.textures, textureIndex);
+  if (pTexture) {
+    images.insert(pTexture->source);
+  }
+}
+
+/**
+ * @brief Frees the decoded pixels of images that have been uploaded to the
+ * GPU. Images read on the CPU by feature ID and property textures are kept.
+ */
+void releaseUploadedImagePixels(Model& model) {
+  std::unordered_set<int32_t> imagesToKeep;
+  for (const Mesh& mesh : model.meshes) {
+    for (const MeshPrimitive& primitive : mesh.primitives) {
+      const ExtensionExtMeshFeatures* pFeatures =
+          primitive.getExtension<ExtensionExtMeshFeatures>();
+      if (!pFeatures) {
+        continue;
+      }
+      for (const FeatureId& featureId : pFeatures->featureIds) {
+        if (featureId.texture) {
+          addTextureSource(model, featureId.texture->index, imagesToKeep);
+        }
+      }
+    }
+  }
+
+  const ExtensionModelExtStructuralMetadata* pMetadata =
+      model.getExtension<ExtensionModelExtStructuralMetadata>();
+  if (pMetadata) {
+    for (const PropertyTexture& propertyTexture : pMetadata->propertyTextures) {
+      for (const auto& property : propertyTexture.properties) {
+        addTextureSource(model, property.second.index, imagesToKeep);
+      }
+    }
+  }
+
+  for (size_t i = 0; i < model.images.size(); ++i) {
+    CesiumGltf::Image& image = model.images[i];
+    // Shared images may still be needed by tiles that haven't loaded yet.
+    if (!image.pAsset || image.pAsset->getDepot() ||
+        imagesToKeep.count(int32_t(i))) {
+      continue;
+    }
+    std::vector<std::byte>().swap(image.pAsset->pixelData);
+    image.pAsset->mipPositions.clear();
+  }
+}
+
+} // namespace
+
 void* UnityPrepareRendererResources::prepareInMainThread(
     Cesium3DTilesSelection::Tile& tile,
     void* pLoadThreadResult_) {
@@ -1389,6 +1910,8 @@ void* UnityPrepareRendererResources::prepareInMainThread(
       static_cast<LoadThreadResult*>(pLoadThreadResult_));
 
   const System::Array1<UnityEngine::Mesh>& meshes = pLoadThreadResult->meshes;
+  const System::Array1<DotNet::Gsplat::GsplatAssetSpark>& splatAssets =
+      pLoadThreadResult->splatAssets;
   const std::vector<CesiumPrimitiveInfo>& primitiveInfos =
       pLoadThreadResult->primitiveInfos;
 
@@ -1396,6 +1919,7 @@ void* UnityPrepareRendererResources::prepareInMainThread(
   const Cesium3DTilesSelection::TileRenderContent* pRenderContent =
       content.getRenderContent();
   if (!pRenderContent) {
+    destroyGsplatAssets(splatAssets);
     return nullptr;
   }
 
@@ -1455,6 +1979,13 @@ void* UnityPrepareRendererResources::prepareInMainThread(
   const bool createPhysicsMeshes = tilesetComponent.createPhysicsMeshes();
 
   int32_t meshIndex = 0;
+  int32_t primitiveInfoIndex = 0;
+
+  // Splat assets that end up owned by a GsplatRenderer. Any others are
+  // destroyed once all primitives have been processed.
+  std::vector<bool> isSplatAssetAttached(
+      splatAssets == nullptr ? 0 : size_t(splatAssets.Length()),
+      false);
 
   // For backwards compatibility.
   CesiumForUnity::CesiumMetadata metadataComponent =
@@ -1477,10 +2008,13 @@ void* UnityPrepareRendererResources::prepareInMainThread(
   model.forEachPrimitiveInScene(
       -1,
       [&meshes,
+       &splatAssets,
+       &isSplatAssetAttached,
        &primitiveInfos,
        &pModelGameObject,
        &tileTransform,
        &meshIndex,
+       &primitiveInfoIndex,
        &tilesetComponent,
        pCoordinateSystem,
        createPhysicsMeshes,
@@ -1494,11 +2028,28 @@ void* UnityPrepareRendererResources::prepareInMainThread(
           const Mesh& mesh,
           const MeshPrimitive& primitive,
           const glm::dmat4& transform) {
-        const CesiumPrimitiveInfo& primitiveInfo = primitiveInfos[meshIndex];
-        UnityEngine::Mesh unityMesh = meshes[meshIndex++];
-        if (unityMesh == nullptr) {
-          // This indicates Unity destroyed the mesh already, which really
-          // shouldn't happen.
+        const int32_t currentPrimitiveInfoIndex = primitiveInfoIndex++;
+        const CesiumPrimitiveInfo& primitiveInfo =
+            primitiveInfos[currentPrimitiveInfoIndex];
+
+        // Every non-splat primitive was given a mesh in the load thread, even
+        // if it is skipped below, so claim its mesh slot before any early
+        // return to keep later primitives paired with their own meshes.
+        int32_t currentMeshIndex = -1;
+        if (primitiveInfo.gsplatIndex == -1) {
+          currentMeshIndex = meshIndex++;
+          if (meshes[currentMeshIndex] == nullptr) {
+            // This indicates Unity destroyed the mesh already, which really
+            // shouldn't happen.
+            return;
+          }
+        }
+
+        if (primitiveInfo.gsplatIndex == -1 &&
+            primitive
+                .hasExtension<CesiumGltf::ExtensionKhrGaussianSplatting>()) {
+          // An invalid (non-POINTS) splat primitive was given an empty mesh
+          // in the load thread; there is nothing to show.
           return;
         }
 
@@ -1519,8 +2070,8 @@ void* UnityPrepareRendererResources::prepareInMainThread(
 
         int64_t primitiveIndex = &primitive - &mesh.primitives[0];
         UnityEngine::GameObject primitiveGameObject(System::String(
-            "Mesh " + std::to_string(meshIndex - 1) + " Primitive " +
-            std::to_string(primitiveIndex)));
+            "Mesh " + std::to_string(currentPrimitiveInfoIndex) +
+            " Primitive " + std::to_string(primitiveIndex)));
         if (showTilesInHierarchy) {
           primitiveGameObject.hideFlags(UnityEngine::HideFlags::DontSave);
         } else {
@@ -1541,6 +2092,23 @@ void* UnityPrepareRendererResources::prepareInMainThread(
         anchor.localToGlobeFixedMatrix(
             UnityTransforms::toUnityMathematics(modelToEcef));
 
+        if (primitiveInfo.gsplatIndex != -1) {
+          DotNet::Gsplat::GsplatRenderer renderer =
+              primitiveGameObject
+                  .AddComponent<DotNet::Gsplat::GsplatRenderer>();
+          renderer.GsplatAsset((DotNet::Gsplat::GsplatAsset)(
+              splatAssets[primitiveInfo.gsplatIndex]));
+          isSplatAssetAttached[size_t(primitiveInfo.gsplatIndex)] = true;
+          renderer.GammaToLinear(
+              !primitiveInfo.gsplatIsLinear &&
+              DotNet::UnityEngine::QualitySettings::activeColorSpace() ==
+                  DotNet::UnityEngine::ColorSpace::Linear);
+          renderer.AsyncUpload(false);
+          renderer.RenderBeforeUploadComplete(false);
+          return;
+        }
+
+        UnityEngine::Mesh unityMesh = meshes[currentMeshIndex];
         UnityEngine::MeshFilter meshFilter =
             primitiveGameObject.AddComponent<UnityEngine::MeshFilter>();
         meshFilter.sharedMesh(unityMesh);
@@ -1585,8 +2153,7 @@ void* UnityPrepareRendererResources::prepareInMainThread(
                   .AddComponent<CesiumForUnity::CesiumPointCloudRenderer>();
 
           CesiumForUnity::Cesium3DTileInfo tileInfo;
-          tileInfo.usesAdditiveRefinement =
-              tile.getRefine() == Cesium3DTilesSelection::TileRefine::Add;
+          tileInfo.usesAdditiveRefinement = tile.getRefine() == TileRefine::Add;
           tileInfo.geometricError =
               static_cast<float>(tile.getGeometricError());
 
@@ -1646,6 +2213,19 @@ void* UnityPrepareRendererResources::prepareInMainThread(
         }
       });
 
+  for (size_t i = 0; i < isSplatAssetAttached.size(); ++i) {
+    if (!isSplatAssetAttached[i]) {
+      UnityLifetime::Destroy(splatAssets[int32_t(i)]);
+    }
+  }
+
+  // Raster overlay upsampling copies the model, images included, so the
+  // pixels must be kept when overlays are present.
+  if (currentOverlayCount == 0) {
+    releaseUploadedImagePixels(
+        tile.getContent().getRenderContent()->getModel());
+  }
+
   tilesetComponent.BroadcastNewGameObjectCreated(*pModelGameObject);
 
   CesiumGltfGameObject* pCesiumGameObject = new CesiumGltfGameObject{
@@ -1656,6 +2236,15 @@ void* UnityPrepareRendererResources::prepareInMainThread(
 }
 
 namespace {
+
+void releaseMesh(const UnityEngine::Mesh& mesh) {
+  // Meshes without a CPU copy can't be rewritten, so don't reuse them.
+  if (mesh != nullptr && !mesh.isReadable()) {
+    UnityLifetime::Destroy(mesh);
+  } else {
+    CesiumForUnity::CesiumObjectPools::MeshPool().Release(mesh);
+  }
+}
 
 void freePrimitiveFeatures(
     const DotNet::UnityEngine::GameObject& primitiveGameObject) {
@@ -1710,8 +2299,16 @@ void freePrimitiveGameObject(
   UnityEngine::MeshFilter meshFilter =
       primitiveGameObject.GetComponent<UnityEngine::MeshFilter>();
   if (meshFilter != nullptr) {
-    CesiumForUnity::CesiumObjectPools::MeshPool().Release(
-        meshFilter.sharedMesh());
+    releaseMesh(meshFilter.sharedMesh());
+  }
+
+  DotNet::Gsplat::GsplatRenderer splatRenderer =
+      primitiveGameObject.GetComponent<DotNet::Gsplat::GsplatRenderer>();
+  if (splatRenderer != nullptr) {
+    DotNet::Gsplat::GsplatAsset splatAsset = splatRenderer.GsplatAsset();
+    if (splatAsset != nullptr) {
+      UnityLifetime::Destroy(splatAsset);
+    }
   }
 
   // The MeshCollider shares a mesh with the MeshFilter, so no need to
@@ -1747,9 +2344,9 @@ void UnityPrepareRendererResources::free(
       LoadThreadResult* pTyped =
           static_cast<LoadThreadResult*>(pLoadThreadResult);
       for (int32_t i = 0, len = pTyped->meshes.Length(); i < len; ++i) {
-        CesiumForUnity::CesiumObjectPools::MeshPool().Release(
-            pTyped->meshes[i]);
+        releaseMesh(pTyped->meshes[i]);
       }
+      destroyGsplatAssets(pTyped->splatAssets);
       delete pTyped;
     }
 
@@ -1802,8 +2399,17 @@ void* UnityPrepareRendererResources::prepareRasterInLoadThread(
 void* UnityPrepareRendererResources::prepareRasterInMainThread(
     CesiumRasterOverlays::RasterOverlayTile& rasterTile,
     void* pLoadThreadResult) {
+  CesiumUtility::IntrusivePointer<CesiumImage::ImageAsset> pImage =
+      rasterTile.getImage();
   auto pTexture = std::make_unique<UnityEngine::Texture>(
-      TextureLoader::loadTexture(*rasterTile.getImage(), true));
+      TextureLoader::loadTexture(*pImage, true));
+
+  // The pixels are no longer needed once uploaded.
+  if (!pImage->getDepot()) {
+    std::vector<std::byte>().swap(pImage->pixelData);
+    pImage->mipPositions.clear();
+  }
+
   pTexture->wrapMode(UnityEngine::TextureWrapMode::Clamp);
   pTexture->filterMode(UnityEngine::FilterMode::Trilinear);
   pTexture->anisoLevel(16);

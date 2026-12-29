@@ -1,19 +1,15 @@
 #include "CesiumUtility/Tracing.h"
 #include "UnityLoggerSink.h"
 
-#include <Cesium3DTilesContent/registerAllTileContentTypes.h>
-
 #include <spdlog/spdlog.h>
 
 #if CESIUM_TRACING_ENABLED
 #include <chrono>
 #endif
 
-using namespace Cesium3DTilesContent;
 using namespace CesiumForUnity;
 
 void start() {
-  registerAllTileContentTypes();
   spdlog::default_logger()->sinks() = {std::make_shared<UnityLoggerSink>()};
 
   CESIUM_TRACE_INIT(

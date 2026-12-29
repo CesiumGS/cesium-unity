@@ -1,5 +1,58 @@
 # Change Log {#changes}
 
+## v1.28.0 - 2027-01-04
+
+##### Additions :tada:
+
+- Added support for loading 3D Tiles 2.0 tilesets (i.e., glTF 2.1 models) from Cesium ion in `Cesium3DTileset`.
+
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.67.0 to v0.68.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
+## v1.27.0 - 2026-12-01
+
+##### Additions :tada:
+
+- Added basic support for loading 3D Tiles 2.0 tilesets (i.e., glTF 2.1 models) via URL in `Cesium3DTileset`.
+- Added support for gaussian splat tilesets. Currently only D3D12, Metal, and Vulkan graphics APIs are supported, and a warning will show in the Cesium window if other graphics APIs are enabled. A prompt will appear to perform automatic setup on HDRP and URP to support gaussian splats.
+- Introduced performance improvements, especially with respect to web builds:
+  - Tile meshes in Web builds are now built on worker threads instead of the main thread.
+  - Decoded image pixels and encoded glTF buffer data are freed once they are no longer needed.
+  - In Web builds, tile meshes no longer keep a CPU copy of their vertex data unless physics meshes are enabled.
+  - Tile texture coordinates now use a compact vertex format where possible.
+  - Reduced per-frame overhead of activating and deactivating tile game objects.
+  - The default `maximumCachedBytes` for new tilesets is 256 MB when targeting the Web.
+
+##### Fixes :wrench:
+
+- Fixed a memory leak in Web builds where every downloaded tile was retained by the browser.
+- Fixed a leak of `MeshDataArray` memory when a tileset was destroyed while tiles were loading.
+- Fixed a crash that occurred when attenuation was enabled on a point cloud and `Camera.main` was null.
+
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.66.0 to v0.67.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
+
+## v1.26.1 - 2026-11-02
+
+This release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.65.0 to v0.66.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
+## v1.26.0 - 2026-10-01
+
+##### Additions :tada:
+
+- Added `CesiumVectorPointStyle` and a `pointStyle` field on `CesiumVectorStyle`, enabling `CesiumGeoJsonDocumentRasterOverlay` to render GeoJSON `Point` and `MultiPoint` features.
+- Added support for loading `CesiumCartographicPolygon`s from polygons in GeoJSON files.
+
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.64.0 to v0.65.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
+## v1.25.1 - 2026-09-01
+
+##### Fixes :wrench:
+
+- Fixed a `NullReferenceException` that could be thrown if a `CesiumCreditSystem` was destroyed before it was ever enabled.
+- Fixed a bug where `CesiumCreditSystem` would not unsubscribe from delegates on disable, causing duplicate subscriptions when re-enabled.
+
+In addition to the above, this release updates [cesium-native](https://github.com/CesiumGS/cesium-native) from v0.63.0 to v0.64.0. See the [changelog](https://github.com/CesiumGS/cesium-native/blob/main/CHANGES.md) for a complete list of changes in cesium-native.
+
 ## v1.25.0 - 2026-08-03
 
 ##### Additions :tada:
