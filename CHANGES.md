@@ -1,5 +1,11 @@
 # Change Log {#changes}
 
+## v1.28.0 - 2027-01-04
+
+##### Additions :tada:
+
+- Added support for loading 3D Tiles 2.0 tilesets (i.e., glTF 2.1 models) from Cesium ion in `Cesium3DTileset`.
+
 ## v1.27.0 - 2026-12-01
 
 ##### Additions :tada:
