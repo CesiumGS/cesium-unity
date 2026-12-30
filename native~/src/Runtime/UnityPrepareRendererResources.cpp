@@ -550,12 +550,12 @@ void loadPrimitive(
   case MeshPrimitive::Mode::POINTS:
     break;
   case MeshPrimitive::Mode::LINES:
-    if (indexCount < 2) {
+    if (indexCount < 2 || indexCount % 2 != 0) {
       return;
     }
     break;
   case MeshPrimitive::Mode::TRIANGLES:
-    if (indexCount < 3) {
+    if (indexCount < 3 || indexCount % 3 != 0) {
       return;
     }
     break;
@@ -610,7 +610,7 @@ void loadPrimitive(
   TIndex* indices =
       static_cast<TIndex*>(writer.setIndexBuffer(indexCount, indexFormat));
 
-  for (int64_t i = 0; i < indicesView.size(); ++i) {
+  for (int64_t i = 0; i < indexCount; ++i) {
     indices[i] = indicesView[i];
   }
 
@@ -687,7 +687,7 @@ void loadPrimitive(
     AccessorView<UnityEngine::Vector2> texCoordView(
         gltf,
         texCoordAccessorIt->second);
-    if (texCoordView.status() != AccessorViewStatus::Valid &&
+    if (texCoordView.status() != AccessorViewStatus::Valid ||
         texCoordView.size() >= positionView.size()) {
       // TODO: report invalid accessor?
       continue;
@@ -724,7 +724,7 @@ void loadPrimitive(
     AccessorView<UnityEngine::Vector2> overlayTexCoordView(
         gltf,
         overlayAccessorIt->second);
-    if (overlayTexCoordView.status() != AccessorViewStatus::Valid &&
+    if (overlayTexCoordView.status() != AccessorViewStatus::Valid ||
         overlayTexCoordView.size() >= positionView.size()) {
       // TODO: report invalid accessor?
       continue;

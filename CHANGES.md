@@ -1,5 +1,11 @@
 # Change Log {#changes}
 
+## ? - ?
+
+##### Fixes :wrench:
+
+- Fixed memory corruption issue when a primitive's index count wasn't divisible by three.
+
 ## v1.28.0 - 2027-01-04
 
 ##### Additions :tada:
