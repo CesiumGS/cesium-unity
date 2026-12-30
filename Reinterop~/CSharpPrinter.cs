@@ -23,6 +23,7 @@ namespace Reinterop
                 CSharpReturn { Value: null } => "return;",
                 CSharpReturn r => $"return {Print(r.Value!)};",
                 CSharpTryCatch t => PrintTryCatch(t),
+                CSharpLocalFunction f => PrintLocalFunction(f),
                 _ => throw new NotSupportedException($"Unsupported {nameof(CSharpStatement)}: {statement.GetType().Name}")
             };
         }
@@ -48,11 +49,30 @@ namespace Reinterop
 
         private static string PrintTryCatch(CSharpTryCatch t)
         {
-            string tryBody = t.TryBody.Select(Print).JoinAndIndent("    ");
-            string catchBody = t.CatchBody.Select(Print).JoinAndIndent("    ");
+            if (t.CatchBody == null && t.FinallyBody == null)
+                throw new InvalidOperationException("A try statement must have a catch body, a finally body, or both.");
 
-            return "try" + Environment.NewLine + "{" + Environment.NewLine + "    " + tryBody + Environment.NewLine + "}" + Environment.NewLine +
-                   "catch (System.Exception reinteropManagedException)" + Environment.NewLine + "{" + Environment.NewLine + "    " + catchBody + Environment.NewLine + "}";
+            string result = PrintBlock("try", t.TryBody);
+            if (t.CatchBody != null)
+                result += Environment.NewLine + PrintBlock("catch (System.Exception reinteropManagedException)", t.CatchBody);
+            if (t.FinallyBody != null)
+                result += Environment.NewLine + PrintBlock("finally", t.FinallyBody);
+            return result;
+        }
+
+        private static string PrintBlock(string header, IReadOnlyList<CSharpStatement> body)
+        {
+            return header + Environment.NewLine + "{" + Environment.NewLine + "    " + body.Select(Print).JoinAndIndent("    ") + Environment.NewLine + "}";
+        }
+
+        private static string PrintLocalFunction(CSharpLocalFunction f)
+        {
+            string attributes = string.Concat(f.Attributes.Select(attribute => attribute + Environment.NewLine));
+            string parameters = string.Join(", ", f.Parameters.Select(p => p.Declaration()));
+            string body = f.Body.Select(Print).JoinAndIndent("    ");
+
+            return $"{attributes}static {f.ReturnType.GetFullyQualifiedName()} {f.Name}({parameters})" + Environment.NewLine +
+                   "{" + Environment.NewLine + "    " + body + Environment.NewLine + "}";
         }
 
         public static string Print(CSharpExpression expression)
@@ -71,6 +91,7 @@ namespace Reinterop
                 CSharpArrayNew n => $"new {n.ElementType.GetFullyQualifiedName()}[{string.Join(", ", n.Dimensions.Select(Print))}]",
                 CSharpTernary t => $"{PrintParenthesized(t.Condition)} ? {PrintParenthesized(t.Then)} : {PrintParenthesized(t.Else)}",
                 CSharpIs i => $"{PrintParenthesized(i.Expression)} is {i.Type.GetFullyQualifiedName()} {i.CastedVariableName ?? ""}",
+                CSharpRefArgument r => $"ref {Print(r.Target)}",
                 _ => throw new NotSupportedException($"Unsupported {nameof(CSharpExpression)}: {expression.GetType().Name}")
             };
         }

@@ -70,7 +70,7 @@ namespace Reinterop
         /// </summary>
         public CSharpFunction Parameters(IEnumerable<IParameterSymbol> parameters)
         {
-            return Parameters(parameters.Select(parameter => new CSharpParameter(CSharpType.FromSymbol(Context, parameter.Type), parameter.Name)));
+            return Parameters(parameters.Select(parameter => new CSharpParameter(CSharpType.FromSymbol(Context, parameter.Type), parameter.Name, parameter.RefKind)));
         }
 
         private CSharpType _returnType;
@@ -195,7 +195,7 @@ namespace Reinterop
 
         /// <summary>The function's own parameter list, e.g. "int x, float y".</summary>
         public string ParameterListDeclaration() =>
-            string.Join(", ", Parameters().Select(parameter => $"{parameter.Type.GetFullyQualifiedName()} {parameter.Name}"));
+            string.Join(", ", Parameters().Select(parameter => parameter.Declaration()));
 
         /// <summary>
         /// Gets a declaration for a delegate that matches this function's signature. The returned string will include

@@ -76,6 +76,35 @@ namespace Reinterop.Tests
                     "{",
                     "    throw exception;",
                     "}")));
+
+            Assert.That(CSharpPrinter.Print(new CSharpTryCatch(
+                [new CSharpExpressionStatement(new CSharpCall(new CSharpIdentifier("DoThing"), []))],
+                FinallyBody: [new CSharpExpressionStatement(new CSharpCall(new CSharpIdentifier("Cleanup"), []))])), Is.EqualTo(Lines(
+                    "try",
+                    "{",
+                    "    DoThing();",
+                    "}",
+                    "finally",
+                    "{",
+                    "    Cleanup();",
+                    "}")));
+
+            Assert.That(CSharpPrinter.Print(new CSharpTryCatch(
+                [new CSharpExpressionStatement(new CSharpCall(new CSharpIdentifier("DoThing"), []))],
+                [new CSharpThrow(new CSharpIdentifier("exception"))],
+                [new CSharpExpressionStatement(new CSharpCall(new CSharpIdentifier("Cleanup"), []))])), Is.EqualTo(Lines(
+                    "try",
+                    "{",
+                    "    DoThing();",
+                    "}",
+                    "catch (System.Exception reinteropManagedException)",
+                    "{",
+                    "    throw exception;",
+                    "}",
+                    "finally",
+                    "{",
+                    "    Cleanup();",
+                    "}")));
         }
     }
 }

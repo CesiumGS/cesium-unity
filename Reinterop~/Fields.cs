@@ -72,7 +72,8 @@ namespace Reinterop
 
             CSharpFunctionCallableFromCpp commonRecipe = new CSharpFunctionCallableFromCpp(context, item.Type)
                 .Name(field.Name)
-                .Static(field.IsStatic);
+                .Static(field.IsStatic)
+                .Member(field);
 
             CSharpFunctionCallableFromCpp getRecipe = commonRecipe.Clone()
                 .ReturnType(fieldType)

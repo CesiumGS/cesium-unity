@@ -40,10 +40,25 @@ namespace Reinterop
     internal record CSharpReturn(CSharpExpression? Value = null) : CSharpStatement;
 
     /// <summary>
-    /// A <c>try</c> block and its managed exception catch body. The printer emits the generated
-    /// <c>catch (System.Exception reinteropManagedException)</c> header used by the interop wrapper;
-    /// the catch variable is intentionally not configurable because this node models that fixed
-    /// generator pattern.
+    /// A <c>try</c> block with an optional managed exception catch body and an optional finally body.
+    /// At least one of <see cref="CatchBody"/> and <see cref="FinallyBody"/> must be non-null. The printer
+    /// emits the generated <c>catch (System.Exception reinteropManagedException)</c> header used by the
+    /// interop wrapper; the catch variable is intentionally not configurable because this node models that
+    /// fixed generator pattern.
     /// </summary>
-    internal record CSharpTryCatch(IReadOnlyList<CSharpStatement> TryBody, IReadOnlyList<CSharpStatement> CatchBody) : CSharpStatement;
+    internal record CSharpTryCatch(
+        IReadOnlyList<CSharpStatement> TryBody,
+        IReadOnlyList<CSharpStatement>? CatchBody = null,
+        IReadOnlyList<CSharpStatement>? FinallyBody = null) : CSharpStatement;
+
+    /// <summary>
+    /// A <c>static</c> local function declaration. Being static, it cannot capture variables from the
+    /// enclosing method, so its body sees only its own parameters and locals.
+    /// </summary>
+    internal record CSharpLocalFunction(
+        IReadOnlyList<string> Attributes,
+        CSharpType ReturnType,
+        string Name,
+        IReadOnlyList<CSharpParameter> Parameters,
+        IReadOnlyList<CSharpStatement> Body) : CSharpStatement;
 }

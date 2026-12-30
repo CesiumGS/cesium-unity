@@ -37,12 +37,18 @@ namespace Reinterop.Tests
             {
                 try
                 {
-                    return (System.Byte)(((TestNamespace.TestClass)Reinterop.ObjectHandleUtility.GetObjectFromHandle(thiz)).TestMethod(myBool != 0) ? 1 : 0);
+                    System.Boolean reinterop_result = reinterop_Invoke((TestNamespace.TestClass)Reinterop.ObjectHandleUtility.GetObjectFromHandle(thiz), myBool != 0);
+                    return (System.Byte)(reinterop_result ? 1 : 0);
                 }
                 catch (System.Exception reinteropManagedException)
                 {
                     (*reinteropException) = Reinterop.ObjectHandleUtility.CreateHandle(reinteropManagedException);
                     return new System.Byte();
+                }
+                [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+                static System.Boolean reinterop_Invoke(TestNamespace.TestClass thiz, System.Boolean myBool)
+                {
+                    return thiz.TestMethod(myBool);
                 }
             }
             """));
@@ -81,13 +87,18 @@ namespace Reinterop.Tests
             {
                 try
                 {
-                    TestNamespace.MyStruct reinterop_returnValue = ((TestNamespace.TestClass)Reinterop.ObjectHandleUtility.GetObjectFromHandle(thiz)).TestMethod(*myStruct);
-                    (*pReturnValue) = reinterop_returnValue;
+                    TestNamespace.MyStruct reinterop_result = reinterop_Invoke((TestNamespace.TestClass)Reinterop.ObjectHandleUtility.GetObjectFromHandle(thiz), *myStruct);
+                    (*pReturnValue) = reinterop_result;
                 }
                 catch (System.Exception reinteropManagedException)
                 {
                     (*reinteropException) = Reinterop.ObjectHandleUtility.CreateHandle(reinteropManagedException);
                     return;
+                }
+                [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+                static TestNamespace.MyStruct reinterop_Invoke(TestNamespace.TestClass thiz, TestNamespace.MyStruct myStruct)
+                {
+                    return thiz.TestMethod(myStruct);
                 }
             }
             """));

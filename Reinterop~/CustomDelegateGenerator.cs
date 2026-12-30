@@ -34,6 +34,9 @@ namespace Reinterop
             if (invokeMethod == null)
                 return;
 
+            if (GeneratorDiagnostics.ReportUnsupportedRefKindsImplementedInCpp(context, invokeMethod))
+                return;
+
             var callbackParameters = invokeMethod.Parameters.Select(p =>
             {
                 CppType type = CppType.FromCSharp(context, CSharpType.FromSymbol(context, p.Type));

@@ -87,4 +87,9 @@ namespace Reinterop
     /// A C-style cast, <c>(Type)Expression</c>.
     /// </summary>
     internal record CSharpCast(CSharpType Type, CSharpExpression Expression) : CSharpExpression;
+
+    /// <summary>
+    /// A call argument passed by reference, <c>ref Target</c>.
+    /// </summary>
+    internal record CSharpRefArgument(CSharpExpression Target) : CSharpExpression;
 }

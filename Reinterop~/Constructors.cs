@@ -41,6 +41,7 @@ namespace Reinterop
                 .Parameters(constructor.Parameters)
                 .ReturnType(item.Type)
                 .Static(true)
+                .Member(constructor)
                 .Body(new CSharpBodyConstructInstance())
                 .Private(result.Type.Kind != InteropTypeKind.BlittableStruct);
 

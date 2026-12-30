@@ -30,10 +30,13 @@ namespace Reinterop
         {
             ReinteropSyntaxReceiver receiver = (ReinteropSyntaxReceiver)context.SyntaxReceiver!;
 
-            if (receiver.CrashException != null)
+            foreach (Diagnostic diagnostic in receiver.Diagnostics)
+                context.ReportDiagnostic(diagnostic);
+
+            if (receiver.Crashes.Count > 0)
             {
-                Location location = receiver.CrashLocation ?? GeneratorDiagnostics.GetFallbackLocation(context.Compilation);
-                context.ReportDiagnostic(Diagnostic.Create(GeneratorDiagnostics.GeneratorCrashed, location, GeneratorDiagnostics.FormatException(receiver.CrashException)));
+                foreach (var (exception, location) in receiver.Crashes)
+                    context.ReportDiagnostic(Diagnostic.Create(GeneratorDiagnostics.GeneratorCrashed, location, GeneratorDiagnostics.FormatException(exception)));
                 return;
             }
 
@@ -96,6 +99,8 @@ namespace Reinterop
             }
 
             ReinteropGenerationContext reinteropContext = CreateReinteropContext(context.AnalyzerConfigOptions, receiver.PropertiesPath, properties, compilation);
+            reinteropContext.DiagnosticLocation = receiver.ExposeToCppMethods.Select(method => method.Identifier.GetLocation()).FirstOrDefault()
+                ?? GeneratorDiagnostics.GetFallbackLocation(compilation);
 
             List<IEnumerable<TypeToGenerate>> typesToGenerate = new List<IEnumerable<TypeToGenerate>>();
 
@@ -130,10 +135,12 @@ namespace Reinterop
 
                 var implClassName = (args[0]?.Expression as LiteralExpressionSyntax)?.Token.ValueText;
                 var implHeaderName = (args[1]?.Expression as LiteralExpressionSyntax)?.Token.ValueText;
-                var implStaticOnly = args.Count > 2 ? (args[2]?.Expression as LiteralExpressionSyntax)?.Token.ValueText : "false";
 
                 // A C# class that is meant to be implemented in C++.
                 SemanticModel semanticModel = compilation.GetSemanticModel(attributeSyntax.SyntaxTree);
+
+                // The compiler ensures this is a constant bool, so anything other than true is the default, false.
+                bool implStaticOnly = args.Count > 2 && semanticModel.GetConstantValue(args[2].Expression) is { HasValue: true, Value: true };
                 ITypeSymbol? type = semanticModel.GetDeclaredSymbol(classSyntax) as ITypeSymbol;
 
                 ExposeToCppSyntaxWalker walker = new ExposeToCppSyntaxWalker(reinteropContext, semanticModel);
@@ -145,12 +152,7 @@ namespace Reinterop
                     item.ImplementationClassName = implClassName;
                     item.ImplementationHeaderName = implHeaderName;
 
-                    if (implStaticOnly == "true")
-                        item.ImplementationStaticOnly = true;
-                    else if (implStaticOnly == "false")
-                        item.ImplementationStaticOnly = false;
-                    else if (implStaticOnly != null)
-                        throw new Exception("Unknown value for \"staticOnly\" parameter. Must be true or false.");
+                    item.ImplementationStaticOnly = implStaticOnly;
 
                     foreach (MemberDeclarationSyntax memberSyntax in classSyntax.Members)
                     {
@@ -197,6 +199,9 @@ namespace Reinterop
                 if (result != null)
                     generatedResults.Add(result);
             }
+
+            foreach (Diagnostic diagnostic in reinteropContext.Diagnostics)
+                context.ReportDiagnostic(diagnostic);
 
             // Write the C++ source files to disk.
             IEnumerable<CppSourceFile> sourceFiles = ReinteropCodeGenerator.DistributeToSourceFiles(reinteropContext, generatedResults);
@@ -327,10 +332,13 @@ namespace Reinterop
             public readonly Dictionary<string, ExpressionSyntax> Properties = new Dictionary<string, ExpressionSyntax>();
             public string? PropertiesPath = null;
 
+            // Problems with the user's configuration. These are reported by Execute, which, unlike
+            // this receiver, has a way to report diagnostics.
+            public readonly List<Diagnostic> Diagnostics = new List<Diagnostic>();
+
             // Roslyn calls OnVisitSyntaxNode directly, outside of Execute's try/catch, so an
-            // exception here would otherwise be lost. Capture it and let Execute report it instead.
-            public Exception? CrashException = null;
-            public Location? CrashLocation = null;
+            // exception here would otherwise be lost. Capture each one and let Execute report them.
+            public readonly List<(Exception Exception, Location Location)> Crashes = new List<(Exception, Location)>();
 
             public void OnVisitSyntaxNode(SyntaxNode syntaxNode)
             {
@@ -338,10 +346,9 @@ namespace Reinterop
                 {
                     OnVisitSyntaxNodeCore(syntaxNode);
                 }
-                catch (Exception ex) when (CrashException == null)
+                catch (Exception ex)
                 {
-                    CrashException = ex;
-                    CrashLocation = syntaxNode.GetLocation();
+                    Crashes.Add((ex, syntaxNode.GetLocation()));
                 }
             }
 
@@ -385,7 +392,16 @@ namespace Reinterop
 
                                 string path = expression.SyntaxTree.FilePath;
                                 if (PropertiesPath != null && PropertiesPath != path)
-                                    throw new Exception("Reinterop configuration properties must be defined in only one class, but they were found in both " + PropertiesPath + " and " + path + ".");
+                                {
+                                    Diagnostics.Add(Diagnostic.Create(GeneratorDiagnostics.ConfigurationInMultipleFiles, variable.Identifier.GetLocation(), name, path, PropertiesPath));
+                                    continue;
+                                }
+
+                                if (Properties.ContainsKey(name))
+                                {
+                                    Diagnostics.Add(Diagnostic.Create(GeneratorDiagnostics.ConfigurationDefinedMoreThanOnce, variable.Identifier.GetLocation(), name));
+                                    continue;
+                                }
 
                                 PropertiesPath = path;
                                 Properties.Add(name, expression);

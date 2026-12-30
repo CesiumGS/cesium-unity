@@ -157,6 +157,9 @@ namespace Reinterop
                 if (method.Name == "CreateImplementation" || method.Name == "Dispose")
                     continue;
 
+                if (GeneratorDiagnostics.ReportUnsupportedRefKindsImplementedInCpp(context, method))
+                    continue;
+
                 GenerateMethod(context, item, result, method);
             }
 

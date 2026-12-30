@@ -33,6 +33,11 @@ namespace Reinterop
     /// is passed as the first parameter. And more. The user of this class does not need to worry about any of these details.
     /// </para>
     /// <para>
+    /// The statements produced by the <see cref="Body()"/> are not modified. They become the body of a static local function whose
+    /// parameters have the managed types and names the body expects. The generated interop function decodes its interop parameters,
+    /// calls that local function once, writes back a struct receiver if necessary, and converts the result to its interop form.
+    /// </para>
+    /// <para>
     /// The generated C++ interop function may become a public member of the class. Or, it may be private and wrapped in a friendlier public API.
     /// Similarly, this instance may provide the entire C#-side implementation of the function, or it may simply call some other function for
     /// the bulk of the implementation. In both cases, the choice is up to the user of this class.
@@ -112,7 +117,7 @@ namespace Reinterop
         /// </summary>
         public CSharpFunctionCallableFromCpp Parameters(IEnumerable<IParameterSymbol> roslynParameters)
         {
-            _parameters = roslynParameters.Select(p => new CSharpParameter(CSharpType.FromSymbol(_context, p.Type), p.Name)).ToList();
+            _parameters = roslynParameters.Select(p => new CSharpParameter(CSharpType.FromSymbol(_context, p.Type), p.Name, p.RefKind)).ToList();
             return this;
         }
         /// <summary>
@@ -188,6 +193,17 @@ namespace Reinterop
         /// </summary>
         public CSharpFunctionCallableFromCpp Specializes(CppFunction? specializes) { _specializes = specializes; return this; }
 
+        private ISymbol? _member = null;
+        /// <summary>
+        /// Sets the C# member that this function exposes to C++, if any. This is used only to identify the member in
+        /// diagnostics, because the <see cref="Name()"/> is the C++ name, which may differ from the C# one.
+        /// </summary>
+        public CSharpFunctionCallableFromCpp Member(ISymbol? member) { _member = member; return this; }
+        /// <summary>
+        /// Gets the C# member that this function exposes to C++, if any.
+        /// </summary>
+        public ISymbol? Member() { return _member; }
+
         private IGenerateCSharpBody? _body = null;
 
         public CSharpFunctionCallableFromCpp Body(IGenerateCSharpBody? body)
@@ -234,6 +250,9 @@ namespace Reinterop
         }
 
         private const string ExceptionVariableName = "reinteropException";
+        private const string InvokeFunctionName = "reinterop_Invoke";
+        private const string ResultVariableName = "reinterop_result";
+        private const string UnboxedReceiverVariableName = "reinterop_thiz";
 
         /// <summary>
         /// Creates a pair of functions - one in C# and one in C++ - that work together to enable interop between the two languages.
@@ -269,7 +288,6 @@ namespace Reinterop
             // Collect the C# and C++ types visible to their respective languages.
             List<CSharpParameter> csParameters = Parameters().ToList();
             CSharpType csReturnType = ReturnType();
-            bool needsNonBlittableStructReboxing = !Static() && csOwner.Kind == InteropTypeKind.NonBlittableStructWrapper;
 
             List<CppParameter> cppParameters = Parameters().Select(parameter => new CppParameter(CppType.FromCSharp(_context, parameter.Type).AsParameterType(), parameter.Name)).ToList();
             CppType cppReturnType = CppType.FromCSharp(_context, csReturnType).AsReturnType();
@@ -280,11 +298,65 @@ namespace Reinterop
             List<CppParameter> cppInteropParameters = cppParameters.Select(parameter => new CppParameter(parameter.Type.AsInteropType(), parameter.Name)).ToList();
             CppType cppInteropReturnType = cppReturnType.AsInteropType();
 
-            // The C# statements that receive the interop parameters and convert them to the types expected by the body of the function.
-            Dictionary<string, CSharpExpression> csInteropParameterConversions = new();
+            // The body is emitted unmodified as a static local function whose parameters have the body's managed types
+            // and names. The interop function decodes its interop parameters into the arguments for that local function,
+            // calls it once, writes back the receiver if necessary, and then marshals the result.
+            List<CSharpStatement> csWrapperStatements = new();
+            List<CSharpParameter> csInvokeParameters = new();
+            List<CSharpExpression> csInvokeArguments = new();
+            CSharpStatement? csReceiverWriteBack = null;
+
+            if (!Static())
+            {
+                if (csOwner.Kind == InteropTypeKind.BlittableStruct)
+                {
+                    // Mutate the caller's struct in place.
+                    csInvokeParameters.Add(new CSharpParameter(csOwner, CSharpIdentifier.Thiz.Name, RefKind.Ref));
+                    csInvokeArguments.Add(new CSharpRefArgument(new CSharpUnary("*", CSharpIdentifier.Thiz)));
+                }
+                else if (csOwner.Kind == InteropTypeKind.NonBlittableStructWrapper)
+                {
+                    // Mutate an unboxed copy, then store it back in the handle.
+                    csWrapperStatements.Add(new CSharpVariableDeclaration(
+                        csOwner,
+                        UnboxedReceiverVariableName,
+                        csOwner.GetParameterConversionFromInteropTypeExpression(CSharpIdentifier.Thiz)));
+                    csInvokeParameters.Add(new CSharpParameter(csOwner, CSharpIdentifier.Thiz.Name, RefKind.Ref));
+                    csInvokeArguments.Add(new CSharpRefArgument(new CSharpIdentifier(UnboxedReceiverVariableName)));
+                    csReceiverWriteBack = new CSharpExpressionStatement(new CSharpCall(
+                        new CSharpMemberAccess(new CSharpIdentifier("Reinterop.ObjectHandleUtility"), "ResetHandleObject"),
+                        [CSharpIdentifier.Thiz, new CSharpIdentifier(UnboxedReceiverVariableName)]));
+                }
+                else
+                {
+                    csInvokeParameters.Add(new CSharpParameter(csOwner, CSharpIdentifier.Thiz.Name));
+                    csInvokeArguments.Add(csOwner.GetParameterConversionFromInteropTypeExpression(CSharpIdentifier.Thiz));
+                }
+            }
+
             foreach (CSharpParameter parameter in csParameters)
             {
-                csInteropParameterConversions[parameter.Name] = parameter.Type.GetParameterConversionFromInteropTypeExpression(new CSharpIdentifier(parameter.Name));
+                csInvokeParameters.Add(parameter);
+                csInvokeArguments.Add(parameter.Type.GetParameterConversionFromInteropTypeExpression(new CSharpIdentifier(parameter.Name)));
+            }
+
+            CSharpCall csInvokeCall = new CSharpCall(new CSharpIdentifier(InvokeFunctionName), csInvokeArguments);
+            CSharpIdentifier csResult = new CSharpIdentifier(ResultVariableName);
+            if (csReceiverWriteBack == null)
+            {
+                csWrapperStatements.Add(csReturnType.IsVoid
+                    ? new CSharpExpressionStatement(csInvokeCall)
+                    : new CSharpVariableDeclaration(csReturnType, ResultVariableName, csInvokeCall));
+            }
+            else
+            {
+                // Write back the receiver even if the body throws, so the handle reflects any mutations made before the exception.
+                if (!csReturnType.IsVoid)
+                    csWrapperStatements.Add(new CSharpVariableDeclaration(csReturnType, ResultVariableName));
+                CSharpStatement csInvokeStatement = csReturnType.IsVoid
+                    ? new CSharpExpressionStatement(csInvokeCall)
+                    : new CSharpExpressionStatement(new CSharpBinary("=", csResult, csInvokeCall));
+                csWrapperStatements.Add(new CSharpTryCatch([csInvokeStatement], FinallyBody: [csReceiverWriteBack]));
             }
             
             string csFunctionName = "Reinterop_" + Interop.GetUniqueNameForType(csOwner) + "_" + Interop.MakeSafeIdentifier(_name) + "_" +Interop.HashParameters(_parameters, _typeArguments);
@@ -294,10 +366,7 @@ namespace Reinterop
             // If this is an instance method, add an explicit `thiz` to the interop function's parameters.
             if (!Static())
             {
-                csInteropParameters.Insert(0, new CSharpParameter(csOwner.AsInteropTypeParameter(), "thiz"));
-                csInteropParameterConversions["thiz"] = needsNonBlittableStructReboxing
-                    ? new CSharpIdentifier("thizUnboxed")
-                    : csOwner.GetParameterConversionFromInteropTypeExpression(CSharpIdentifier.Thiz);
+                csInteropParameters.Insert(0, new CSharpParameter(csOwner.AsInteropTypeParameter(), CSharpIdentifier.Thiz.Name));
                 cppInteropParameters.Insert(0, new CppParameter(cppOwner.AsParameterType().AsInteropType(), "thiz"));
                 cppCallArguments.Insert(0, cppOwner.AsParameterType().GetConversionToInteropTypeExpression(_context, "(*this)"));
             }
@@ -319,24 +388,23 @@ namespace Reinterop
                 ));
                 cppCallArguments.Add(new CppUnary("&", new CppIdentifier("reinterop_returnValue")));
 
-                CSharpStatement newReturnStatement;
                 if (csReturnType.Kind == InteropTypeKind.Nullable)
                 {
                     csInteropReturnType = CSharpType.FromSymbol(_context, _context.Compilation.GetSpecialType(SpecialType.System_Byte));
                     CppType cppOriginalInteropReturnType = cppInteropReturnType;
                     cppInteropReturnType = CppType.UInt8.AsReturnType();
-                    newReturnStatement = new CSharpIf(
-                        new CSharpBinary("!=", new CSharpIdentifier("reinterop_returnValue"), new CSharpLiteral("null")),
+                    csWrapperStatements.Add(new CSharpIf(
+                        new CSharpBinary("!=", csResult, new CSharpLiteral("null")),
                         [
                             // Nullable has a value
-                            new CSharpExpressionStatement(new CSharpBinary("=", new CSharpIdentifier("(*pReturnValue)"), new CSharpMemberAccess(new CSharpIdentifier("reinterop_returnValue"), "Value"))),
+                            new CSharpExpressionStatement(new CSharpBinary("=", new CSharpUnary("*", new CSharpIdentifier("pReturnValue")), new CSharpMemberAccess(csResult, "Value"))),
                             new CSharpReturn(new CSharpLiteral("1"))
                         ],
                         [
                             // Nullable does not have a value
                             new CSharpReturn(new CSharpLiteral("0"))
                         ]
-                    );
+                    ));
 
                     cppCallArguments.Add(new CppUnary("&", new CppIdentifier(ExceptionVariableName)));
 
@@ -355,21 +423,21 @@ namespace Reinterop
                 {
                     csInteropReturnType = CSharpType.FromSymbol(_context, _context.Compilation.GetSpecialType(SpecialType.System_Void));
                     cppInteropReturnType = CppType.Void.AsReturnType();
-                    newReturnStatement = new CSharpExpressionStatement(new CSharpBinary(
+                    csWrapperStatements.Add(new CSharpExpressionStatement(new CSharpBinary(
                         "=",
                         new CSharpUnary("*", new CSharpIdentifier("pReturnValue")),
-                        new CSharpIdentifier("reinterop_returnValue")
-                    ));
+                        csResult
+                    )));
 
                     cppCallArguments.Add(new CppUnary("&", new CppIdentifier(ExceptionVariableName)));
                     cppBody.Add(new CppExpressionStatement(new CppCall(new CppIdentifier(csFunctionName), cppCallArguments)));
                 }
-
-                bodyStatements = RewriteStructReturn(bodyStatements, csReturnType, "reinterop_returnValue", newReturnStatement);
             }
             else if (!csReturnType.IsVoid)
             {
                 // Non-void return
+                csWrapperStatements.Add(new CSharpReturn(csReturnType.GetConversionToInteropTypeExpression(csResult)));
+
                 cppCallArguments.Add(new CppUnary("&", new CppIdentifier(ExceptionVariableName)));
                 cppBody.Add(new CppVariableDeclaration(
                     cppReturnType,
@@ -405,27 +473,6 @@ namespace Reinterop
             if (!csReturnType.IsVoid)
                 cppBody.Add(new CppReturn(cppReturnExpression));
 
-            // Rewrite the body to convert from the interop parameter types to the C# parameter types, and
-            // from the C# return type to the interop return type. Skip this for functions that underwent a
-            // struct return rewrite above - their return statements already produce the final interop value
-            // (e.g. the 1/0 success byte), so re-converting them as if they were the original return type
-            // would corrupt them.
-            if (!NeedsStructReturnRewrite && !csReturnType.IsVoid)
-                bodyStatements = RewriteReturnStatementToConvertToInterop(bodyStatements, csReturnType, csInteropReturnType);
-            if (csInteropParameterConversions.Count > 0)
-                bodyStatements = RewriteParametersToConvertFromInterop(bodyStatements, csInteropParameterConversions);
-
-            if (needsNonBlittableStructReboxing)
-            {
-                bodyStatements.Insert(0, new CSharpVariableDeclaration(
-                    csOwner,
-                    "thizUnboxed",
-                    csOwner.GetParameterConversionFromInteropTypeExpression(CSharpIdentifier.Thiz)));
-                bodyStatements = RewriteReturnsToReboxNonBlittableStruct(bodyStatements);
-                if (csReturnType.IsVoid)
-                    bodyStatements.Add(CreateReboxNonBlittableStructReceiverStatement());
-            }
-
             // Always add an additional parameter for exception handling.
             CSharpType csInteropExceptionType = CSharpType.FromSymbol(_context, _context.Compilation.GetSpecialType(SpecialType.System_IntPtr)).AsPointer();
             CppType cppInteropExceptionType = CppType.VoidPointerPointer.AsParameterType();
@@ -441,9 +488,9 @@ namespace Reinterop
             else
                 csReturnOnException = new CSharpReturn(new CSharpNew(csInteropReturnType, []));
 
-            bodyStatements = [
+            List<CSharpStatement> csFunctionBody = [
                 new CSharpTryCatch(
-                    bodyStatements,
+                    csWrapperStatements,
                     [
                         new CSharpExpressionStatement(new CSharpBinary(
                             "=",
@@ -452,7 +499,13 @@ namespace Reinterop
                         )),
                         csReturnOnException
                     ]
-                )
+                ),
+                new CSharpLocalFunction(
+                    ["[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]"],
+                    csReturnType,
+                    InvokeFunctionName,
+                    csInvokeParameters,
+                    bodyStatements)
             ];
 
             string interopParameterList = string.Join(", ", csInteropParameters.Select(p => p.Type.GetFullyQualifiedName() + " " + p.Name));
@@ -467,7 +520,7 @@ namespace Reinterop
                 .Static(true)
                 .Unsafe(true)
                 .Attributes([$"[AOT.MonoPInvokeCallback(typeof({csFunctionName}_Type))]"])
-                .Body(bodyStatements);
+                .Body(csFunctionBody);
 
             // The C++ function that calls through to the C# function via the function pointer / delegate.
             CppFunction cppWrapper = new CppFunction(_context, cppOwner, _name)
@@ -491,6 +544,13 @@ namespace Reinterop
 
         public void GenerateCode(ReinteropGenerationContext context, GeneratedResult result)
         {
+            // Parameters are passed across the interop boundary by value, so ref and out parameters can't be generated
+            // correctly because writes to them would be lost. An in parameter is fine, because it only reads the value.
+            // A ref return is fine, too: the body reads through the reference and C++ receives a copy of the value.
+            string memberName = _member != null ? GeneratorDiagnostics.GetMemberName(_member) : GetDisplayName();
+            if (GeneratorDiagnostics.ReportUnsupportedRefKinds(context, memberName, _parameters.Select(p => (p.Name, p.RefKind, (Location?)null)), allowIn: true))
+                return;
+
             InteropFunctions functions = CreatePairedInteropFunctions();
 
             // Add function pointer declaration and definition to the C++ code.
@@ -528,129 +588,6 @@ namespace Reinterop
             ));
         }
 
-        // Rewrites return statements to convert the actual C# return value to its interop form.
-        private List<CSharpStatement> RewriteReturnStatementToConvertToInterop(IEnumerable<CSharpStatement> statements, CSharpType returnType, CSharpType interopReturnType)
-        {
-            List<CSharpStatement> result = statements.Select(statement =>
-            {
-                return statement switch
-                {
-                    CSharpReturn r => new CSharpReturn(returnType.GetConversionToInteropTypeExpression(r.Value!)),
-                    CSharpIf i => new CSharpIf(
-                        i.Condition,
-                        RewriteReturnStatementToConvertToInterop(i.Then, returnType, interopReturnType),
-                        i.Else == null ? null : RewriteReturnStatementToConvertToInterop(i.Else, returnType, interopReturnType)
-                    ),
-                    CSharpStatement s => s
-                };
-            }).ToList();
-            return result;
-        }
-
-        private List<CSharpStatement> RewriteParametersToConvertFromInterop(IEnumerable<CSharpStatement> statements, Dictionary<string, CSharpExpression> parameterConversions)
-        {
-            List<CSharpStatement> result = statements.Select(statement =>
-            {
-                return statement switch
-                {
-                    CSharpVariableDeclaration d => new CSharpVariableDeclaration(d.Type, d.Name, RewriteExpressionToConvertFromInterop(d.Initializer, parameterConversions)),
-                    CSharpExpressionStatement s => new CSharpExpressionStatement(RewriteExpressionToConvertFromInterop(s.Expression, parameterConversions)!),
-                    CSharpIf i => new CSharpIf(
-                        i.Condition,
-                        RewriteParametersToConvertFromInterop(i.Then, parameterConversions),
-                        i.Else == null ? null : RewriteParametersToConvertFromInterop(i.Else, parameterConversions)
-                    ),
-                    CSharpThrow t => new CSharpThrow(RewriteExpressionToConvertFromInterop(t.Exception, parameterConversions)!),
-                    CSharpReturn r => new CSharpReturn(RewriteExpressionToConvertFromInterop(r.Value, parameterConversions)),
-                    CSharpTryCatch t => new CSharpTryCatch(RewriteParametersToConvertFromInterop(t.TryBody, parameterConversions), RewriteParametersToConvertFromInterop(t.CatchBody, parameterConversions)),
-                    _ => statement
-                };
-            }).ToList();
-            return result;
-        }
-
-        private CSharpExpression? RewriteExpressionToConvertFromInterop(CSharpExpression? expression, Dictionary<string, CSharpExpression> parameterConversions)
-        {
-            if (expression == null)
-                return null;
-
-            return expression switch
-            {
-                CSharpIdentifier i => RewriteIdentifierToConvertFromInterop(i, parameterConversions),
-                CSharpCall c => new CSharpCall(RewriteExpressionToConvertFromInterop(c.Callee, parameterConversions)!, c.Arguments.Select(a => RewriteExpressionToConvertFromInterop(a, parameterConversions)!).ToArray()),
-                CSharpTernary t => new CSharpTernary(RewriteExpressionToConvertFromInterop(t.Condition, parameterConversions)!, RewriteExpressionToConvertFromInterop(t.Then, parameterConversions)!, RewriteExpressionToConvertFromInterop(t.Else, parameterConversions)!),
-                CSharpBinary b => new CSharpBinary(b.Op, RewriteExpressionToConvertFromInterop(b.Left, parameterConversions)!, RewriteExpressionToConvertFromInterop(b.Right, parameterConversions)!),
-                CSharpUnary u => new CSharpUnary(u.Op, RewriteExpressionToConvertFromInterop(u.Operand, parameterConversions)!),
-                CSharpIs i => new CSharpIs(RewriteExpressionToConvertFromInterop(i.Expression, parameterConversions)!, i.Type, i.CastedVariableName),
-                CSharpMemberAccess m => new CSharpMemberAccess(RewriteExpressionToConvertFromInterop(m.Target, parameterConversions)!, m.MemberName),
-                CSharpElementAccess e => new CSharpElementAccess(RewriteExpressionToConvertFromInterop(e.Target, parameterConversions)!, e.Arguments.Select(a => RewriteExpressionToConvertFromInterop(a, parameterConversions)!).ToArray()),
-                CSharpNew n => new CSharpNew(n.Type, n.Arguments.Select(a => RewriteExpressionToConvertFromInterop(a, parameterConversions)!).ToArray()),
-                CSharpArrayNew n => new CSharpArrayNew(n.ElementType, n.Dimensions.Select(d => RewriteExpressionToConvertFromInterop(d, parameterConversions)!).ToArray()),
-                CSharpCast c => new CSharpCast(c.Type, RewriteExpressionToConvertFromInterop(c.Expression, parameterConversions)!),
-                _ => expression
-            };
-        }
-
-        private CSharpExpression RewriteIdentifierToConvertFromInterop(CSharpIdentifier identifier, Dictionary<string, CSharpExpression> parameterConversions)
-        {
-            if (!parameterConversions.TryGetValue(identifier.Name, out CSharpExpression? conversion))
-                return identifier;
-            return conversion;
-        }
-
-        private List<CSharpStatement> RewriteReturnsToReboxNonBlittableStruct(IEnumerable<CSharpStatement> statements)
-        {
-            return statements.SelectMany(statement => statement switch
-            {
-                CSharpReturn r => [
-                    new CSharpVariableDeclaration(null, "reinterop_returnValue", r.Value),
-                    CreateReboxNonBlittableStructReceiverStatement(),
-                    new CSharpReturn(new CSharpIdentifier("reinterop_returnValue"))
-                ],
-                CSharpIf i => new CSharpStatement[] { new CSharpIf(i.Condition, RewriteReturnsToReboxNonBlittableStruct(i.Then), i.Else == null ? null : RewriteReturnsToReboxNonBlittableStruct(i.Else)) },
-                CSharpTryCatch t => new CSharpStatement[] { new CSharpTryCatch(RewriteReturnsToReboxNonBlittableStruct(t.TryBody), RewriteReturnsToReboxNonBlittableStruct(t.CatchBody)) },
-                _ => new CSharpStatement[] { statement }
-            }).ToList();
-        }
-
-        private static CSharpExpressionStatement CreateReboxNonBlittableStructReceiverStatement()
-        {
-            return new CSharpExpressionStatement(new CSharpCall(
-                new CSharpMemberAccess(new CSharpIdentifier("Reinterop.ObjectHandleUtility"), "ResetHandleObject"),
-                [CSharpIdentifier.Thiz, new CSharpIdentifier("thizUnboxed")]));
-        }
-
-        // Rewrites a C# function body like this:
-        //   return thiz.SomeFunction(whatever);
-        // into a body like this:
-        //   SomeType reinterop_returnValue = thiz.SomeFunction(whatever);
-        //   *pReturnValue = reinterop_returnValue;
-        // Where "reinterop_returnValue" is the string passed to the `returnValueName parameter, and "*pReturnValue = reinterop_returnValue" is the statement passed
-        // to the `newReturnStatement` parameter.
-        // This function handles more complicated bodies with multiple return statements (e.g., if statements), and will throw an exception if it
-        // encounters a return statement that doesn't return a value when the function has a non-void return type.
-        private List<CSharpStatement> RewriteStructReturn(IEnumerable<CSharpStatement> statements, CSharpType returnType, string returnValueName, CSharpStatement newReturnStatement)
-        {
-            List<CSharpStatement> result = statements.SelectMany(statement =>
-            {
-                return statement switch
-                {
-                    CSharpReturn { Value: null } => throw new InvalidOperationException($"Cannot generate C# code for a CSharpFunctionCallableFromCpp ${GetDisplayName()} because it has a struct return type but has a void return statement."),
-                    CSharpReturn r => new List<CSharpStatement> {
-                        new CSharpVariableDeclaration(returnType, returnValueName, r.Value),
-                        newReturnStatement
-                    },
-                    CSharpIf i => [new CSharpIf(
-                        i.Condition,
-                        RewriteStructReturn(i.Then, returnType, returnValueName, newReturnStatement),
-                        i.Else == null ? null : RewriteStructReturn(i.Else, returnType, returnValueName, newReturnStatement)
-                    )],
-                    CSharpStatement s => [s]
-                };
-            }).ToList();
-            return result;
-        }
-
         public CSharpFunctionCallableFromCpp Clone()
         {
             return new CSharpFunctionCallableFromCpp(Context(), Owner())
@@ -661,6 +598,7 @@ namespace Reinterop
                 .Private(Private())
                 .Static(Static())
                 .Specializes(Specializes())
+                .Member(Member())
                 .Body(Body())
                 .AdditionalCSharpContent(AdditionalCSharpContent());
         }

@@ -42,6 +42,19 @@ namespace Reinterop
         public HashSet<string> NonBlittableTypes = new HashSet<string>();
 
         /// <summary>
+        /// The location at which to report diagnostics about members that have no source location of
+        /// their own, such as members of types from referenced assemblies. Normally this is the user's
+        /// <c>ExposeToCPP</c> method.
+        /// </summary>
+        public Location DiagnosticLocation = Location.None;
+
+        /// <summary>
+        /// Diagnostics found during generation. They are collected rather than thrown so that generation
+        /// continues and every problem is reported, not just the first.
+        /// </summary>
+        public List<Diagnostic> Diagnostics = new List<Diagnostic>();
+
+        /// <summary>
         /// The custom generators to use for generating code for specific types. Each custom generator
         /// is invoked on each type. It can add additional dependencies to generate, and can modify
         /// the generated code for a type.

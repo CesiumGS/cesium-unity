@@ -36,13 +36,16 @@ namespace Reinterop.Tests
 
         public static CSharpCompilation CreateCompilation(string source)
         {
+            return CreateCompilation(new[] { (Path: "", Source: source) });
+        }
+
+        public static CSharpCompilation CreateCompilation(IEnumerable<(string Path, string Source)> sources)
+        {
             return CSharpCompilation.Create(
                 "TestAssembly",
-                new[]
-                {
-                    CSharpSyntaxTree.ParseText(source, ParseOptions),
-                    CSharpSyntaxTree.ParseText(MonoPInvokeCallbackAttributeStub, ParseOptions)
-                },
+                sources
+                    .Select(source => CSharpSyntaxTree.ParseText(source.Source, ParseOptions, source.Path))
+                    .Append(CSharpSyntaxTree.ParseText(MonoPInvokeCallbackAttributeStub, ParseOptions)),
                 References,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         }

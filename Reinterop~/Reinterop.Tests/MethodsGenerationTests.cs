@@ -116,8 +116,8 @@ namespace Reinterop.Tests
 
             GeneratedInitFunction method = results["Foo"].Init.Functions.Single(function => function.CSharpName.Contains("_Mutate_"));
 
-            Assert.That(method.CSharpContent, Does.Contain("thizUnboxed"));
-            Assert.That(method.CSharpContent, Does.Contain("ResetHandleObject(thiz, thizUnboxed)"));
+            Assert.That(method.CSharpContent, Does.Contain("reinterop_Invoke(ref reinterop_thiz)"));
+            Assert.That(method.CSharpContent, Does.Match(@"finally\s*\{\s*Reinterop\.ObjectHandleUtility\.ResetHandleObject\(thiz, reinterop_thiz\);"));
         }
 
         [Test]

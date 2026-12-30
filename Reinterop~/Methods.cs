@@ -25,7 +25,8 @@ namespace Reinterop
                 .TypeArguments(method.TypeArguments)
                 .ReturnType(method.ReturnType)
                 .Parameters(method.Parameters)
-                .Static(method.IsStatic);
+                .Static(method.IsStatic)
+                .Member(method);
 
             if (method.MethodKind == MethodKind.UserDefinedOperator && method.Parameters.Length == 2)
                 interop.Body(new CSharpBodyInvokeBinaryOperator());

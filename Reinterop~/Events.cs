@@ -28,6 +28,7 @@ namespace Reinterop
                 .ReturnType(method.ReturnType)
                 .Parameters(method.Parameters)
                 .Static(method.IsStatic)
+                .Member(evt)
                 .Body(new CSharpBodyAddRemoveEventDelegate(evt, isAdd));
 
             result.InteropFunctions.Add(interop);

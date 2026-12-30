@@ -31,6 +31,7 @@ namespace Reinterop
                 .Parameters(method.Parameters)
                 .ReturnType(method.ReturnType)
                 .Static(property.IsStatic)
+                .Member(property)
                 .Body(new CSharpBodyAccessProperty(property, method.MethodKind == MethodKind.PropertyGet));
 
             result.InteropFunctions.Add(recipe);

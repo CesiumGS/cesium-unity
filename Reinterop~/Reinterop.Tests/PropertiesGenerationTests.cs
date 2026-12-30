@@ -140,8 +140,8 @@ namespace Reinterop.Tests
             List<GeneratedInitFunction> accessors = results["Foo"].Init.Functions.Where(function => function.CSharpName.Contains("_Value_")).ToList();
 
             Assert.That(accessors, Has.Count.EqualTo(2));
-            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("thizUnboxed")));
-            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("ResetHandleObject(thiz, thizUnboxed)")));
+            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("ref reinterop_thiz")));
+            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("ResetHandleObject(thiz, reinterop_thiz)")));
         }
 
         [Test]
