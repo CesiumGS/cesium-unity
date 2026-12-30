@@ -1,8 +1,6 @@
 #include "CesiumUtility/Tracing.h"
 #include "UnityLoggerSink.h"
 
-#include <CesiumGltfConverters/registerAllConverterTypes.h>
-
 #include <spdlog/spdlog.h>
 
 #if CESIUM_TRACING_ENABLED
@@ -12,7 +10,6 @@
 using namespace CesiumForUnity;
 
 void start() {
-  CesiumGltfConverters::registerAllConverterTypes();
   spdlog::default_logger()->sinks() = {std::make_shared<UnityLoggerSink>()};
 
   CESIUM_TRACE_INIT(
