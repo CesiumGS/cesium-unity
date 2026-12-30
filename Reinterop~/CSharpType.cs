@@ -186,7 +186,16 @@ namespace Reinterop
         /// Gets an expression that converts this type to the
         /// {@link AsInteropType}.
         /// </summary>
-        public CSharpExpression GetConversionToInteropTypeExpression(CSharpExpression originalExpression)
+        public CSharpExpression GetConversionToInteropTypeExpression(CSharpIdentifier identifier)
+        {
+            return GetConversionToInteropTypeExpression(identifier, identifier.Name);
+        }
+
+        /// <summary>
+        /// Gets an expression that converts this type to the
+        /// {@link AsInteropType}.
+        /// </summary>
+        public CSharpExpression GetConversionToInteropTypeExpression(CSharpExpression originalExpression, string variableName)
         {
             if (this.SpecialType == SpecialType.System_Boolean)
                 return new CSharpCast(FromSymbol(Context, Context.Compilation.GetSpecialType(SpecialType.System_Byte)), new CSharpTernary(originalExpression, new CSharpLiteral("1"), new CSharpLiteral("0")));
@@ -197,11 +206,14 @@ namespace Reinterop
             else if (this.Kind == InteropTypeKind.BlittableStruct)
                 return new CSharpUnary("&", originalExpression);
             else if (this.Kind == InteropTypeKind.Nullable)
+            {
+                string valueNonNullVariableName = $"reinterop_{variableName}NonNull";
                 return new CSharpTernary(
-                    new CSharpIs(originalExpression, this.AsInteropTypeReturn(), "ValueNonNull"),
-                    new CSharpUnary("&", new CSharpIdentifier("ValueNonNull")),
+                    new CSharpIs(originalExpression, this.AsInteropTypeReturn(), valueNonNullVariableName),
+                    new CSharpUnary("&", new CSharpIdentifier(valueNonNullVariableName)),
                     new CSharpLiteral("null")
                 );
+            }
             else
                 return originalExpression;
         }
@@ -291,7 +303,8 @@ namespace Reinterop
                 this.SpecialType,
                 this.ArrayElementType,
                 this.TypeArguments,
-                this.Flags | CSharpTypeFlags.Pointer);
+                this.Flags | CSharpTypeFlags.Pointer,
+                this.ContainingType);
         }
 
         public CSharpType AsArray()
@@ -304,7 +317,8 @@ namespace Reinterop
                 SpecialType.System_Array,
                 this,
                 this.TypeArguments,
-                this.Flags | CSharpTypeFlags.Array);
+                this.Flags | CSharpTypeFlags.Array,
+                this.ContainingType);
         }
     }
 }
