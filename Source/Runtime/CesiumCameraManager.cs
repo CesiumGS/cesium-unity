@@ -8,6 +8,7 @@ namespace CesiumForUnity
 {
     /// <summary>
     /// Manages the set of cameras that are used for Cesium3DTileset culling and level-of-detail.
+    /// Must be attached to a game object with a <see cref="CesiumGeoreference"/> component.
     /// </summary>
     [DisallowMultipleComponent]
     [AddComponentMenu("Cesium/Cesium Camera Manager")]
