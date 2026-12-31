@@ -48,7 +48,7 @@ Reinterop is a Roslyn (C# compiler) source generator that is automatically invok
 To build Reinterop and publish it to Cesium for Unity's directory, run the following from the `Packages/com.cesium.unity` directory:
 
 ```
-dotnet publish Reinterop~ -o .
+dotnet publish Reinterop~
 ```
 
 This should be repeated if you modify Reinterop, or if you pull new changes that modify it.
@@ -141,7 +141,7 @@ mkdir -p c:\cesium\CesiumForUnityBuildProject\Packages
 cd c:\cesium\CesiumForUnityBuildProject\Packages
 git clone --recurse-submodules git@github.com:CesiumGS/cesium-unity.git com.cesium.unity
 cd com.cesium.unity
-dotnet publish Reinterop~ -o .
+dotnet publish Reinterop~
 dotnet run --project Build~
 ```
 

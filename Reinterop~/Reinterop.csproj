@@ -24,4 +24,27 @@
     <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 
+  <!--
+    `dotnet publish Reinterop~` copies the published Reinterop into the Cesium for Unity package root, where Unity
+    loads it as a Roslyn analyzer. Set ReinteropDeployDir to an empty string to skip this.
+
+    Do not publish directly to the package root with `-o .`: .NET SDK 10.0.400 and later exclude everything under
+    PublishDir from compilation, and the package root contains this project, so the result would be an empty assembly.
+  -->
+  <PropertyGroup>
+    <ReinteropDeployDir Condition="'$(ReinteropDeployDir)' == ''">$(MSBuildProjectDirectory)/..</ReinteropDeployDir>
+  </PropertyGroup>
+
+  <Target Name="ReinteropCheckSourceFiles" BeforeTargets="BeforeBuild">
+    <Error Condition="'@(Compile)' == ''" Text="Reinterop has no source files to compile. This happens when publishing into a directory that contains the Reinterop project, such as with `dotnet publish Reinterop~ -o .`. Run `dotnet publish Reinterop~` instead; it copies the output to the package root automatically." />
+  </Target>
+
+  <Target Name="ReinteropDeploy" AfterTargets="Publish" Condition="'$(ReinteropDeployDir)' != ''">
+    <ItemGroup>
+      <_ReinteropDeployFile Include="$(PublishDir)$(AssemblyName).dll;$(PublishDir)$(AssemblyName).pdb;$(PublishDir)$(AssemblyName).deps.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ReinteropDeployFile)" DestinationFolder="$(ReinteropDeployDir)" Condition="Exists('%(Identity)')" />
+    <Message Importance="high" Text="Reinterop deployed to $([MSBuild]::NormalizeDirectory($(ReinteropDeployDir)))" />
+  </Target>
+
 </Project>
