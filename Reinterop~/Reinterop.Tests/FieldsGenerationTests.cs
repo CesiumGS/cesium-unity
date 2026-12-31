@@ -92,7 +92,7 @@ namespace Reinterop.Tests
         }
 
         [Test]
-        public void NonBlittableStructField_AccessorsReboxTheReceiver()
+        public void NonBlittableStructField_OnlySetterReboxesTheReceiver()
         {
             var results = GenerationTestHelper.GenerateResults(
                 """
@@ -118,11 +118,12 @@ namespace Reinterop.Tests
                 }
                 """);
 
-            List<GeneratedInitFunction> accessors = results["Foo"].Init.Functions.Where(function => function.CSharpName.Contains("_Value_")).ToList();
+            GeneratedResult result = results["Foo"];
+            string getter = result.Find("Value", 0).CreatePairedInteropFunctions().csharp.Print();
+            string setter = result.Find("Value", 1).CreatePairedInteropFunctions().csharp.Print();
 
-            Assert.That(accessors, Has.Count.EqualTo(2));
-            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("ref reinterop_thiz")));
-            Assert.That(accessors, Has.All.Matches<GeneratedInitFunction>(function => function.CSharpContent.Contains("ResetHandleObject(thiz, reinterop_thiz)")));
+            Assert.That(getter, Does.Contain("return thiz.Value;").And.Not.Contain("ResetHandleObject"));
+            Assert.That(setter, Does.Match(@"finally\s*\{\s*Reinterop\.ObjectHandleUtility\.ResetHandleObject\(thiz, reinterop_thiz\);"));
         }
     }
 }

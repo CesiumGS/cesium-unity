@@ -77,7 +77,8 @@ namespace Reinterop
 
             CSharpFunctionCallableFromCpp getRecipe = commonRecipe.Clone()
                 .ReturnType(fieldType)
-                .Body(new CSharpBodyAccessField(field, isGetter: true));
+                .Body(new CSharpBodyAccessField(field, isGetter: true))
+                .BodyMayMutateInstance(false);
             result.InteropFunctions.Add(getRecipe);
 
             CSharpFunctionCallableFromCpp setRecipe = commonRecipe.Clone()

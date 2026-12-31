@@ -214,6 +214,20 @@ namespace Reinterop
 
         public IGenerateCSharpBody? Body() { return _body; }
 
+        private bool _bodyMayMutateInstance = true;
+
+        public bool BodyMayMutateInstance() { return _bodyMayMutateInstance; }
+
+        /// <summary>
+        /// Defaults to <c>true</c>. Pass <c>false</c> only if the body cannot modify the managed
+        /// <c>this</c> instance, so a boxed struct need not be written back.
+        /// </summary>
+        public CSharpFunctionCallableFromCpp BodyMayMutateInstance(bool mayMutateInstance)
+        {
+            _bodyMayMutateInstance = mayMutateInstance;
+            return this;
+        }
+
         private string? _additionalCSharpContent = null;
 
         public CSharpFunctionCallableFromCpp AdditionalCSharpContent(string? content)
@@ -314,7 +328,7 @@ namespace Reinterop
                     csInvokeParameters.Add(new CSharpParameter(csOwner, CSharpIdentifier.Thiz.Name, RefKind.Ref));
                     csInvokeArguments.Add(new CSharpRefArgument(new CSharpUnary("*", CSharpIdentifier.Thiz)));
                 }
-                else if (csOwner.Kind == InteropTypeKind.NonBlittableStructWrapper)
+                else if (csOwner.Kind == InteropTypeKind.NonBlittableStructWrapper && BodyMayMutateInstance())
                 {
                     // Mutate an unboxed copy, then store it back in the handle.
                     csWrapperStatements.Add(new CSharpVariableDeclaration(
@@ -600,6 +614,7 @@ namespace Reinterop
                 .Specializes(Specializes())
                 .Member(Member())
                 .Body(Body())
+                .BodyMayMutateInstance(BodyMayMutateInstance())
                 .AdditionalCSharpContent(AdditionalCSharpContent());
         }
     }
