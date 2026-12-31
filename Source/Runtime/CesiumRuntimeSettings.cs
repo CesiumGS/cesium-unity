@@ -163,11 +163,11 @@ namespace CesiumForUnity
         }
 
         [SerializeField]
-        [Tooltip("The number of requests to handle before each prune of old cached results from the database. Must restart Unity to apply changes.")]
+        [Tooltip("The number of requests before pruning the native request cache. Web builds use the browser cache. Restart Unity to apply changes.")]
         private int _requestsPerCachePrune = 10000;
 
         /// <summary>
-        ///  The number of requests to handle before each prune of old cached results from the database.
+        /// The number of requests before pruning the native request cache. Web builds use the browser cache.
         /// </summary>
         public static int requestsPerCachePrune
         {
@@ -175,10 +175,10 @@ namespace CesiumForUnity
         }
 
         [SerializeField]
-        [Tooltip("The maximum number of items should be kept in the Sqlite database after pruning. Must restart Unity to apply changes.")]
+        [Tooltip("The maximum number of items in the native request cache after pruning. Web builds use the browser cache. Restart Unity to apply changes.")]
         private ulong  _maxItems = 4096;
         /// <summary>
-        /// The maximum number of items should be kept in the Sqlite database after pruning.
+        /// The maximum number of items in the native request cache after pruning. Web builds use the browser cache.
         /// </summary>
         public static ulong maxItems
         {
